@@ -307,20 +307,20 @@ void AdjustWorldZoomByDelta(double deltaUnits) {
 
     int maxW = std::clamp(g_baseWidth, 640, MaxMapWidth());
     int maxH = std::clamp(g_baseHeight, 480, MaxWateredHeight());
-    const double minW = 240.0;
-    const double minH = std::max(135.0, minW * g_zoomAspect);
+    const double aspect = (g_zoomAspect > 0.01)
+                              ? g_zoomAspect
+                              : (static_cast<double>(maxH) / static_cast<double>(maxW));
+
+    // Preserve display aspect ratio at both zoom limits so high zoom never stretches
+    const double minW = std::max(240.0, 135.0 / aspect);
+    const double maxZoomW = std::max(minW, std::min(static_cast<double>(maxW), static_cast<double>(maxH) / aspect));
 
     // Positive deltaUnits (scroll up / zoom in / pinch out) shrinks world viewport => zooms IN
     double stepPerNotch = std::max(120.0, static_cast<double>(maxW) * 0.08);
     double pxDelta = -(deltaUnits / 120.0) * stepPerNotch;
 
-    double newW = std::clamp(g_zoomW + pxDelta, minW, static_cast<double>(maxW));
-    double newH = std::clamp(newW * g_zoomAspect, minH, static_cast<double>(maxH));
-
-    // If height hit maxH while zooming out, keep width synced if zooming back in
-    if (pxDelta > 0.0 && newH >= static_cast<double>(maxH)) {
-        newW = std::min(static_cast<double>(maxW), newW);
-    }
+    double newW = std::clamp(g_zoomW + pxDelta, minW, maxZoomW);
+    double newH = newW * aspect;
 
     int iw = RoundInt(newW);
     int ih = RoundInt(newH);

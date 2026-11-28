@@ -105,6 +105,7 @@ private:
     void ApplyWindowStyle(DisplayMode mode);
     void UpdatePresentRect();
     void ClearBackbuffer();
+    void EnsureFrameStarted();
     void ApplyScissor();
     void ApplyPhysicalScissor(int px0, int py0, int px1, int py1);
 
@@ -193,6 +194,7 @@ private:
     int worldFboH_ = 0;
     bool worldFboActive_ = false;
     bool worldFboFlushed_ = false;
+    bool needsFrameClear_ = false;
 
     // Reusable dynamic bitmap texture
     GLuint dynBmpTex_ = 0;

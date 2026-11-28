@@ -617,13 +617,26 @@ bool GLRenderer::CreateGLContext(HWND hwnd) {
     PIXELFORMATDESCRIPTOR pfd = {};
     pfd.nSize = sizeof(pfd);
     pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_SWAP_COPY;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = 32;
     pfd.cAlphaBits = 8;
 
     if (hasWglArb && GL::wglChoosePixelFormatARB) {
-        const int attribs[] = {
+        // Prefer WGL_SWAP_COPY_ARB so SwapBuffers keeps DWM/screenshot surfaces up-to-date
+        const int attribsSwapCopy[] = {
+            WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
+            WGL_SUPPORT_OPENGL_ARB, GL_TRUE,
+            WGL_DOUBLE_BUFFER_ARB,  GL_TRUE,
+            WGL_SWAP_METHOD_ARB,    WGL_SWAP_COPY_ARB,
+            WGL_PIXEL_TYPE_ARB,     WGL_TYPE_RGBA_ARB,
+            WGL_COLOR_BITS_ARB,     32,
+            WGL_ALPHA_BITS_ARB,     8,
+            WGL_DEPTH_BITS_ARB,     0,
+            WGL_STENCIL_BITS_ARB,   0,
+            0
+        };
+        const int attribsFallback[] = {
             WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
             WGL_SUPPORT_OPENGL_ARB, GL_TRUE,
             WGL_DOUBLE_BUFFER_ARB,  GL_TRUE,
@@ -635,8 +648,10 @@ bool GLRenderer::CreateGLContext(HWND hwnd) {
             0
         };
         UINT numFormats = 0;
-        if (!GL::wglChoosePixelFormatARB(hdc_, attribs, nullptr, 1, &pixelFormat, &numFormats) || numFormats == 0) {
-            pixelFormat = ChoosePixelFormat(hdc_, &pfd);
+        if (!GL::wglChoosePixelFormatARB(hdc_, attribsSwapCopy, nullptr, 1, &pixelFormat, &numFormats) || numFormats == 0) {
+            if (!GL::wglChoosePixelFormatARB(hdc_, attribsFallback, nullptr, 1, &pixelFormat, &numFormats) || numFormats == 0) {
+                pixelFormat = ChoosePixelFormat(hdc_, &pfd);
+            }
         }
     } else {
         pixelFormat = ChoosePixelFormat(hdc_, &pfd);
@@ -1123,10 +1138,16 @@ void GLRenderer::ClearBackbuffer() {
     }
     worldFboActive_ = false;
     worldFboFlushed_ = false;
+    needsFrameClear_ = false;
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, clientW_, clientH_);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+}
+
+void GLRenderer::EnsureFrameStarted() {
+    if (!needsFrameClear_) return;
+    ClearBackbuffer();
 }
 
 void GLRenderer::SetFocus(int x, int y) {
@@ -1379,6 +1400,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
                                   bool physicalSpace, bool customScissor,
                                   float clampW, float clampH) {
     if (!initialized_ || !tex || presentW_ <= 0 || presentH_ <= 0) return;
+    EnsureFrameStarted();
 
     if (physicalSpace) {
         if (worldFboActive_) FlushWorldFbo();
@@ -1505,6 +1527,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
 void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
                                     bool physicalSpace, bool customScissor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
+    EnsureFrameStarted();
 
     if (physicalSpace) {
         if (worldFboActive_) FlushWorldFbo();
@@ -1793,6 +1816,7 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 
 void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) {
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
+    EnsureFrameStarted();
     if (worldFboActive_) FlushWorldFbo();
     int bw = img->width;
     int bh = img->height;
@@ -2121,7 +2145,9 @@ void GLRenderer::Flip() {
 
     FlushWorldFbo();
     SwapBuffers(hdc_);
-    ClearBackbuffer();
+    worldFboActive_ = false;
+    worldFboFlushed_ = false;
+    needsFrameClear_ = true;
 }
 
 } // namespace W2Render
