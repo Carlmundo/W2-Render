@@ -36,7 +36,9 @@ static void WriteDefaultIni(const std::string& iniPath) {
     if (!f) return;
     static const char* kDefaultIni =
         "[Display]\r\n"
-        "; DisplayMode: windowed, borderless, or fullscreen\r\n"
+        "; Renderer - auto, opengl, or direct3d9\r\n"
+        "Renderer=auto\r\n"
+        "; DisplayMode - windowed, borderless, or fullscreen\r\n"
         "DisplayMode=borderless\r\n"
         "; Game resolution (0 = auto-detect desktop resolution)\r\n"
         "OpenWidth=0\r\n"
@@ -124,6 +126,16 @@ void LoadConfig(HMODULE hModule) {
     const char* ini = g_config.iniPath.c_str();
 
     char buf[128] = {};
+    GetPrivateProfileStringA("Display", "Renderer", "auto", buf, sizeof(buf), ini);
+    std::string apiStr = ToLower(buf);
+    if (apiStr == "direct3d9") {
+        g_config.rendererApi = RendererAPI::Direct3D9;
+    } else if (apiStr == "opengl") {
+        g_config.rendererApi = RendererAPI::OpenGL;
+    } else {
+        g_config.rendererApi = RendererAPI::Auto;
+    }
+
     GetPrivateProfileStringA("Display", "DisplayMode", "borderless", buf, sizeof(buf), ini);
     std::string mode = ToLower(buf);
     if (mode == "windowed" || mode == "window") {
@@ -194,8 +206,8 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d Filter=%s Zoom=%d SplitZoom=%d",
-        mode.c_str(), g_config.width, g_config.height,
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d Filter=%s Zoom=%d SplitZoom=%d",
+        apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
         g_config.windowWidth, g_config.windowHeight,
         g_config.vsync ? 1 : 0, filt.c_str(),

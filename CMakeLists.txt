@@ -14,7 +14,9 @@ add_library(ddraw SHARED
     src/config.cpp
     src/gl_loader.cpp
     src/sprite_loader.cpp
+    src/renderer.cpp
     src/gl_renderer.cpp
+    src/d3d9_renderer.cpp
     src/hooks.cpp
 )
 

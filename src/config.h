@@ -15,6 +15,12 @@ enum class TextureFilter {
     Bicubic
 };
 
+enum class RendererAPI {
+    Auto,
+    OpenGL,
+    Direct3D9
+};
+
 enum class GLBackendPref {
     Auto,
     GL33,
@@ -23,6 +29,7 @@ enum class GLBackendPref {
 };
 
 struct Config {
+    RendererAPI rendererApi = RendererAPI::Auto;
     DisplayMode displayMode = DisplayMode::Borderless;
     int width = 0;          // 0 = auto desktop width
     int height = 0;         // 0 = auto desktop height

@@ -6,18 +6,11 @@
 #include <unordered_map>
 #include <vector>
 #include "config.h"
+#include "renderer.h"
 #include "sprite_loader.h"
 #include "w2_abi.h"
 
 namespace W2Render {
-
-// Captured 24-bit RGB source data for BitmapImages loaded via load_bitmap
-struct TrueColorBitmap {
-    int width = 0;
-    int height = 0;
-    uint32_t paletteRGBA[256] = {};
-    std::vector<uint8_t> rawIndices; // width * height raw local palette indices
-};
 
 enum class GLBackend {
     None,
@@ -26,73 +19,73 @@ enum class GLBackend {
     GL11
 };
 
-class GLRenderer {
+class GLRenderer final : public IRenderer {
 public:
     static GLRenderer& Instance();
 
-    bool Initialize(HWND hwnd, int renderWidth, int renderHeight);
-    void Shutdown();
-    bool IsInitialized() const { return initialized_; }
+    bool Initialize(HWND hwnd, int renderWidth, int renderHeight) override;
+    void Shutdown() override;
+    bool IsInitialized() const override { return initialized_; }
     GLBackend GetActiveBackend() const { return backend_; }
-    const char* GetActiveBackendName() const;
+    const char* GetActiveBackendName() const override;
 
     // Window & resolution management
-    void SetBaseAspectResolution(int width, int height);
-    void SetLogicalResolution(int width, int height);
-    void OnWindowResized(int clientWidth, int clientHeight);
-    void ToggleWindowedBorderless();
-    DisplayMode GetActiveDisplayMode() const { return activeMode_; }
-    HWND GetHwnd() const { return hwnd_; }
-    int GetRenderWidth() const { return renderW_; }
-    int GetRenderHeight() const { return renderH_; }
-    int GetClientWidth() const { return clientW_; }
-    int GetClientHeight() const { return clientH_; }
-    void GetPresentRect(int& x, int& y, int& w, int& h) const {
+    void SetBaseAspectResolution(int width, int height) override;
+    void SetLogicalResolution(int width, int height) override;
+    void OnWindowResized(int clientWidth, int clientHeight) override;
+    void ToggleWindowedBorderless() override;
+    DisplayMode GetActiveDisplayMode() const override { return activeMode_; }
+    HWND GetHwnd() const override { return hwnd_; }
+    int GetRenderWidth() const override { return renderW_; }
+    int GetRenderHeight() const override { return renderH_; }
+    int GetClientWidth() const override { return clientW_; }
+    int GetClientHeight() const override { return clientH_; }
+    void GetPresentRect(int& x, int& y, int& w, int& h) const override {
         x = presentX_; y = presentY_; w = presentW_; h = presentH_;
     }
 
     // Split Zoom UI rendering mode
-    void SetUIMode(bool enabled, float uiScaleX = 1.0f, float uiScaleY = 1.0f);
-    bool IsUIMode() const { return uiMode_; }
-    float GetUIScaleX() const { return uiScaleX_; }
-    float GetUIScaleY() const { return uiScaleY_; }
+    void SetUIMode(bool enabled, float uiScaleX = 1.0f, float uiScaleY = 1.0f) override;
+    bool IsUIMode() const override { return uiMode_; }
+    float GetUIScaleX() const override { return uiScaleX_; }
+    float GetUIScaleY() const override { return uiScaleY_; }
 
     // Clip & focus state (mirrors DD_Display)
-    void SetFocus(int x, int y);
-    void SetClipRect(int x0, int y0, int x1, int y1);
+    void SetFocus(int x, int y) override;
+    void SetClipRect(int x0, int y0, int x1, int y1) override;
 
     // Palettes & fading
-    void SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette* pal);
-    void SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t b);
-    void SetFadeState(float fadeBlack, float flashWhite);
-    void RegisterTrueColorBitmap(W2::BitmapImage* bmp, TrueColorBitmap&& data);
-    void UnregisterTrueColorBitmap(W2::BitmapImage* bmp);
+    void SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette* pal) override;
+    void SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t b) override;
+    void SetFadeState(float fadeBlack, float flashWhite) override;
+    void RegisterTrueColorBitmap(W2::BitmapImage* bmp, TrueColorBitmap&& data) override;
+    void UnregisterTrueColorBitmap(W2::BitmapImage* bmp) override;
 
     // Sprites (1..1023)
-    bool LoadSpriteFromStream(int paletteGroup, int bankId, int spriteId, void* w2Stream);
-    bool LoadSpriteFromFile(int paletteGroup, int bankId, int spriteId, const char* filename);
-    bool GetSpriteInfo(int spriteId, uint32_t* outSpeed, int* outFlags, int* outFrameCount) const;
-    bool DestroySprite(int spriteId);
-    void FlushBank(int bankId);
+    bool LoadSpriteFromStream(int paletteGroup, int bankId, int spriteId, void* w2Stream) override;
+    bool LoadSpriteFromFile(int paletteGroup, int bankId, int spriteId, const char* filename) override;
+    bool GetSpriteInfo(int spriteId, uint32_t* outSpeed, int* outFlags, int* outFrameCount) const override;
+    bool DestroySprite(int spriteId) override;
+    void FlushBank(int bankId) override;
 
     // Landscapes (1..3)
-    bool CreateLandscape(int landId, W2::BitmapImage* landImg);
-    void UpdateLandscape(int landId, int x0, int y0, int x1, int y1);
-    bool DestroyLandscape(int landId);
+    bool CreateLandscape(int landId, W2::BitmapImage* landImg) override;
+    void UpdateLandscape(int landId, int x0, int y0, int x1, int y1) override;
+    bool DestroyLandscape(int landId) override;
 
     // Drawing primitives (called from hooked DD_Display methods)
-    void DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp);
-    void DrawBitmap(int xFp, int yFp, W2::BitmapImage* img, int sx0, int sy0, int sx1, int sy1, int flags);
-    void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY);
-    void DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags);
-    void DrawGradient(int y, W2::BitmapImage* gradImg);
-    void DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx);
-    void DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int colorIdx);
-    void DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColorIdx, int outlineColorIdx);
-    void DrawPolygon(const int* ptsFp, int count, int colorIdx);
+    void DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) override;
+    void DrawBitmap(int xFp, int yFp, W2::BitmapImage* img, int sx0, int sy0, int sx1, int sy1, int flags) override;
+    void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) override;
+    void DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags) override;
+    void DrawGradient(int y, W2::BitmapImage* gradImg) override;
+    void DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) override;
+    void DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int colorIdx) override;
+    void DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColorIdx, int outlineColorIdx) override;
+    void DrawPolygon(const int* ptsFp, int count, int colorIdx) override;
 
     // Frame presentation
-    void Flip();
+    void Flip() override;
 
 private:
     GLRenderer() = default;

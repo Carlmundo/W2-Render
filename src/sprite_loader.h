@@ -20,6 +20,7 @@ struct SpriteFrame {
     int ox = 0; // origin X
     int oy = 0; // origin Y
     GLuint texture = 0;
+    void* d3dTexture = nullptr; // IDirect3DTexture9* when using Direct3D 9
     bool uploaded = false;
 };
 
@@ -53,6 +54,8 @@ struct TrueColorSprite {
 
     int SelectFrameIndex(int frameFp) const;
     void GetInfo(uint32_t* outSpeed, int* outFlags, int* outFrameCount) const;
+    bool DecodeFramePixels(int frameIndex, bool supportsNPOT, bool bgraOrder,
+                           int& outTexW, int& outTexH, std::vector<uint32_t>& outPixels);
     bool EnsureFrameUploaded(int frameIndex, GLenum minMagFilter, bool supportsNPOT, GLenum clampWrap);
     void ReleaseTextures();
 };

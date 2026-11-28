@@ -1,6 +1,6 @@
 #include "hooks.h"
 #include "config.h"
-#include "gl_renderer.h"
+#include "renderer.h"
 #include "w2_abi.h"
 #include <windowsx.h>
 #include <intrin.h>
@@ -157,13 +157,13 @@ class UIModeGuard {
     float prevScaleY_;
 public:
     UIModeGuard(bool enabled, float scaleX, float scaleY)
-        : prevMode_(GLRenderer::Instance().IsUIMode()),
-          prevScaleX_(GLRenderer::Instance().GetUIScaleX()),
-          prevScaleY_(GLRenderer::Instance().GetUIScaleY()) {
-        GLRenderer::Instance().SetUIMode(enabled, scaleX, scaleY);
+        : prevMode_(GetRenderer().IsUIMode()),
+          prevScaleX_(GetRenderer().GetUIScaleX()),
+          prevScaleY_(GetRenderer().GetUIScaleY()) {
+        GetRenderer().SetUIMode(enabled, scaleX, scaleY);
     }
     ~UIModeGuard() {
-        GLRenderer::Instance().SetUIMode(prevMode_, prevScaleX_, prevScaleY_);
+        GetRenderer().SetUIMode(prevMode_, prevScaleX_, prevScaleY_);
     }
 };
 
@@ -274,12 +274,12 @@ void PatchW2Resolution(int targetW, int targetH, bool patchInitSize) {
         W2::Field<uint32_t>(g_ddDisplay, W2::OFF_DD_HEIGHT) = h;
     }
 
-    GLRenderer::Instance().SetLogicalResolution(targetW, targetH);
+    GetRenderer().SetLogicalResolution(targetW, targetH);
 }
 
 void RequestImmediateRedraw() {
     if (g_renderBusy || g_frameActive) return;
-    if (!GLRenderer::Instance().IsInitialized()) return;
+    if (!GetRenderer().IsInitialized()) return;
     if (!*W2::PtrAt<void*>(W2::VA_GLOBAL_GAME_PTR)) return;
     using RenderGameFn = void (__cdecl*)();
     auto renderGame = reinterpret_cast<RenderGameFn>(W2::ResolveVA(W2::VA_RENDER_GAME));
@@ -419,7 +419,7 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
                 *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
                 int cw = LOWORD(lParam);
                 int ch = HIWORD(lParam);
-                GLRenderer::Instance().OnWindowResized(cw, ch);
+                GetRenderer().OnWindowResized(cw, ch);
                 if (!g_cursorReleased && g_windowActive) {
                     RecenterCursorInClient(hWnd);
                 }
@@ -467,7 +467,7 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
         case WM_SYSKEYDOWN:
             if (wParam == VK_RETURN && (lParam & (1 << 29)) && !(lParam & (1 << 30))) {
                 if (cfg.altEnterToggle) {
-                    GLRenderer::Instance().ToggleWindowedBorderless();
+                    GetRenderer().ToggleWindowedBorderless();
                     if (!g_cursorReleased && g_windowActive) {
                         RecenterCursorInClient(hWnd);
                     }
@@ -641,7 +641,7 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             float sens = cfg.mouseSensitivity;
             // Scale delta so 1 physical pixel moves 1 screen pixel in world space
             int pw = 0, ph = 0, px = 0, py = 0;
-            GLRenderer::Instance().GetPresentRect(px, py, pw, ph);
+            GetRenderer().GetPresentRect(px, py, pw, ph);
             float scaleX = (pw > 0) ? (static_cast<float>(g_targetWidth) / static_cast<float>(pw)) : 1.0f;
             float scaleY = (ph > 0) ? (static_cast<float>(g_targetHeight) / static_cast<float>(ph)) : 1.0f;
 
@@ -894,7 +894,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
 
     // 1. Render all world commands in World coordinate space
     count = nWorld;
-    GLRenderer::Instance().SetUIMode(false, 1.0f, 1.0f);
+    GetRenderer().SetUIMode(false, 1.0f, 1.0f);
     _ReadWriteBarrier();
     nativeRender(scene, display, camera);
     _ReadWriteBarrier();
@@ -907,7 +907,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
         for (int i = nUI - 1; i >= 0; --i) {
             void* cmd = ui[i];
             if (W2::Field<int32_t>(cmd, 0) == 1) {
-                GLRenderer::Instance().DrawBitmap(
+                GetRenderer().DrawBitmap(
                     W2::Field<int32_t>(cmd, 8),
                     W2::Field<int32_t>(cmd, 12),
                     W2::Field<W2::BitmapImage*>(cmd, 16),
@@ -917,7 +917,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
                     W2::Field<int32_t>(cmd, 32),
                     W2::Field<int32_t>(cmd, 36));
             } else {
-                GLRenderer::Instance().DrawSprite(
+                GetRenderer().DrawSprite(
                     W2::Field<int32_t>(cmd, 8),
                     W2::Field<int32_t>(cmd, 12),
                     W2::Field<int32_t>(cmd, 16),
@@ -969,14 +969,14 @@ int __fastcall SplitZoom_FrameHook(void* game, void*) {
 
     g_frameGlobal = W2::Field<void*>(game, 0x5C9C);
     g_frameDisplay = g_frameGlobal ? W2::Field<void*>(g_frameGlobal, 0x04) : nullptr;
-    if (!g_frameGlobal || !g_frameDisplay || !GLRenderer::Instance().IsInitialized()) {
+    if (!g_frameGlobal || !g_frameDisplay || !GetRenderer().IsInitialized()) {
         return nativeRender(game);
     }
 
     AdvanceUIScale();
 
     int px = 0, py = 0, pw = 0, ph = 0;
-    GLRenderer::Instance().GetPresentRect(px, py, pw, ph);
+    GetRenderer().GetPresentRect(px, py, pw, ph);
     if (pw <= 0 || ph <= 0 || g_targetWidth <= 0 || g_targetHeight <= 0) {
         return nativeRender(game);
     }
@@ -1001,7 +1001,7 @@ int __fastcall SplitZoom_FrameHook(void* game, void*) {
 
     g_chatBitmap = nullptr;
     g_directUIDepth = 0;
-    GLRenderer::Instance().SetUIMode(false, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));
+    GetRenderer().SetUIMode(false, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));
     g_frameActive = true;
     _ReadWriteBarrier();
 
@@ -1009,7 +1009,7 @@ int __fastcall SplitZoom_FrameHook(void* game, void*) {
 
     _ReadWriteBarrier();
     g_frameActive = false;
-    GLRenderer::Instance().SetUIMode(false, 1.0f, 1.0f);
+    GetRenderer().SetUIMode(false, 1.0f, 1.0f);
     return result;
 }
 
@@ -1176,12 +1176,12 @@ void* __fastcall Hook_DD_Display_Ctor(void* self, void*, HINSTANCE /*hInstance*/
         InitTouchGestures(hWnd);
     }
 
-    if (!GLRenderer::Instance().Initialize(hWnd, targetW, targetH)) {
+    if (!InitializeRenderer(hWnd, targetW, targetH)) {
         MessageBoxA(hWnd,
-            "W2-Render failed to initialize OpenGL 3.3.\nPlease check W2Render.log for details.",
+            "W2-Render failed to initialize OpenGL or Direct3D 9.\nPlease check W2Render.log for details.",
             "W2-Render Error", MB_OK | MB_ICONERROR);
     } else {
-        GLRenderer::Instance().SetBaseAspectResolution(g_baseWidth, g_baseHeight);
+        GetRenderer().SetBaseAspectResolution(g_baseWidth, g_baseHeight);
     }
 
     // Center mouse cleanly in the window client area
@@ -1190,7 +1190,8 @@ void* __fastcall Hook_DD_Display_Ctor(void* self, void*, HINSTANCE /*hInstance*/
     *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
     SetCursorCaptured(hWnd, true);
 
-    Log("DD_Display constructed with OpenGL backend: Base=%dx%d", targetW, targetH);
+    Log("DD_Display constructed with %s backend: Base=%dx%d",
+        GetRenderer().GetActiveBackendName(), targetW, targetH);
     return self;
 }
 
@@ -1208,7 +1209,7 @@ int __fastcall Hook_PaletteDestroy(void* self, void*, int palId) {
 
 void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
     for (int i = 1; i < 4; ++i) {
-        GLRenderer::Instance().DestroyLandscape(i);
+        GetRenderer().DestroyLandscape(i);
     }
     using FontDestroyFn = int(__thiscall*)(void*, int);
     auto fontDestroy = reinterpret_cast<FontDestroyFn>(W2::ResolveVA(W2::VA_DD_FONT_DESTROY));
@@ -1216,7 +1217,7 @@ void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
         fontDestroy(self, i);
     }
     for (int i = 1; i < 1024; ++i) {
-        GLRenderer::Instance().DestroySprite(i);
+        GetRenderer().DestroySprite(i);
     }
     for (int i = 1; i < 8; ++i) {
         Hook_PaletteDestroy(self, nullptr, i);
@@ -1229,7 +1230,7 @@ void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
     }
 
     while (ShowCursor(TRUE) < 0) {}
-    GLRenderer::Instance().Shutdown();
+    GetRenderer().Shutdown();
     g_ddDisplay = nullptr;
 }
 
@@ -1272,7 +1273,7 @@ int __fastcall Hook_PaletteCreate(void* self, void*, int palId, int colorCount) 
 
 int __fastcall Hook_BankFlush(void* self, void*, int bankId) {
     if (bankId <= 0) return 0;
-    GLRenderer::Instance().FlushBank(bankId);
+    GetRenderer().FlushBank(bankId);
 
     using FontDestroyFn = int(__thiscall*)(void*, int);
     auto fontDestroy = reinterpret_cast<FontDestroyFn>(W2::ResolveVA(W2::VA_DD_FONT_DESTROY));
@@ -1289,57 +1290,57 @@ int __fastcall Hook_SpriteLoadFile(void* self, void*, int palId, int bankId, int
     if (bankId <= 0 || palId < 1 || palId >= 8 || spriteId < 1 || spriteId >= 1024) return 0;
     auto** palettes = reinterpret_cast<W2::ColourPalette**>(static_cast<uint8_t*>(self) + W2::OFF_DD_PALETTES);
     if (!palettes[palId]) return 0;
-    return GLRenderer::Instance().LoadSpriteFromFile(palId, bankId, spriteId, filename) ? 1 : 0;
+    return GetRenderer().LoadSpriteFromFile(palId, bankId, spriteId, filename) ? 1 : 0;
 }
 
 void __fastcall Hook_SpriteCreate(void* self, void*, int palId, int bankId, int spriteId, void* stream, int /*flags*/) {
     if (bankId <= 0 || palId < 1 || palId >= 8 || spriteId < 1 || spriteId >= 1024) return;
     auto** palettes = reinterpret_cast<W2::ColourPalette**>(static_cast<uint8_t*>(self) + W2::OFF_DD_PALETTES);
     if (!palettes[palId]) return;
-    GLRenderer::Instance().LoadSpriteFromStream(palId, bankId, spriteId, stream);
+    GetRenderer().LoadSpriteFromStream(palId, bankId, spriteId, stream);
 }
 
 int __fastcall Hook_SpriteInfo(void*, void*, int spriteId, uint32_t* speed, int* flags, int* frameCount) {
-    return GLRenderer::Instance().GetSpriteInfo(spriteId, speed, flags, frameCount) ? 1 : 0;
+    return GetRenderer().GetSpriteInfo(spriteId, speed, flags, frameCount) ? 1 : 0;
 }
 
 int __fastcall Hook_SpriteDestroy(void*, void*, int spriteId) {
-    return GLRenderer::Instance().DestroySprite(spriteId) ? 1 : 0;
+    return GetRenderer().DestroySprite(spriteId) ? 1 : 0;
 }
 
 int __fastcall Hook_LandCreate(void*, void*, int landId, void* /*fgMask*/, W2::BitmapImage* landImg, void* /*minimap*/) {
-    return GLRenderer::Instance().CreateLandscape(landId, landImg) ? 1 : 0;
+    return GetRenderer().CreateLandscape(landId, landImg) ? 1 : 0;
 }
 
 void __fastcall Hook_LandUpdate(void*, void*, int landId, int x0, int y0, int x1, int y1) {
-    GLRenderer::Instance().UpdateLandscape(landId, x0, y0, x1, y1);
+    GetRenderer().UpdateLandscape(landId, x0, y0, x1, y1);
 }
 
 int __fastcall Hook_LandDestroy(void*, void*, int landId) {
-    return GLRenderer::Instance().DestroyLandscape(landId) ? 1 : 0;
+    return GetRenderer().DestroyLandscape(landId) ? 1 : 0;
 }
 
 void __fastcall Hook_DrawGradient(void*, void*, int y, W2::BitmapImage* gradImg) {
-    GLRenderer::Instance().DrawGradient(y, gradImg);
+    GetRenderer().DrawGradient(y, gradImg);
 }
 
 int __fastcall Hook_DrawPoly(void*, void*, int* ptsFp, int count, int colorIdx) {
-    GLRenderer::Instance().DrawPolygon(ptsFp, count, colorIdx);
+    GetRenderer().DrawPolygon(ptsFp, count, colorIdx);
     return 1;
 }
 
 int __fastcall Hook_DrawLine(void*, void*, int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColor, int outlineColor) {
-    GLRenderer::Instance().DrawLineOutlined(x1Fp, y1Fp, x2Fp, y2Fp, innerColor, outlineColor);
+    GetRenderer().DrawLineOutlined(x1Fp, y1Fp, x2Fp, y2Fp, innerColor, outlineColor);
     return 1;
 }
 
 int __fastcall Hook_DrawLine0(void*, void*, int x1Fp, int y1Fp, int x2Fp, int y2Fp, int color) {
-    GLRenderer::Instance().DrawLineSingle(x1Fp, y1Fp, x2Fp, y2Fp, color);
+    GetRenderer().DrawLineSingle(x1Fp, y1Fp, x2Fp, y2Fp, color);
     return 1;
 }
 
 int __fastcall Hook_DrawFillRect(void*, void*, int x1, int y1, int x2, int y2, int color) {
-    GLRenderer::Instance().DrawFillRect(x1, y1, x2, y2, color);
+    GetRenderer().DrawFillRect(x1, y1, x2, y2, color);
     return 1;
 }
 
@@ -1355,18 +1356,18 @@ void __fastcall Hook_DrawSprite(void* self, void*, int xFp, int yFp, int spriteI
                 yFp += (h / 2 - LogicalExtent(h, g_worldScaleY, g_uiScaleY) / 2) * 65536;
             }
             UIModeGuard uiGuard(true, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));
-            GLRenderer::Instance().DrawSprite(xFp, yFp, spriteIdAndFlags, frameFp);
+            GetRenderer().DrawSprite(xFp, yFp, spriteIdAndFlags, frameFp);
             return;
         }
     }
-    GLRenderer::Instance().DrawSprite(xFp, yFp, spriteIdAndFlags, frameFp);
+    GetRenderer().DrawSprite(xFp, yFp, spriteIdAndFlags, frameFp);
 }
 
 int __fastcall Hook_DrawBitmap(void* self, void*, int xFp, int yFp, W2::BitmapImage* img,
                                int sx0, int sy0, int sx1, int sy1, int flags) {
     if (g_splitZoomInstalled && g_frameActive && self == g_frameDisplay) {
         if (img && img == g_chatBitmap) {
-            GLRenderer::Instance().DrawChatBitmap(img, g_chatTextWidth,
+            GetRenderer().DrawChatBitmap(img, g_chatTextWidth,
                                                   static_cast<float>(g_uiScaleX),
                                                   static_cast<float>(g_uiScaleY));
             return 1;
@@ -1374,23 +1375,23 @@ int __fastcall Hook_DrawBitmap(void* self, void*, int xFp, int yFp, W2::BitmapIm
         uintptr_t callerRva = reinterpret_cast<uintptr_t>(_ReturnAddress()) - W2::ExeBase();
         if (g_directUIDepth > 0 || callerRva == 0x46A42) {
             UIModeGuard uiGuard(true, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));
-            GLRenderer::Instance().DrawBitmap(xFp, yFp, img, sx0, sy0, sx1, sy1, flags);
+            GetRenderer().DrawBitmap(xFp, yFp, img, sx0, sy0, sx1, sy1, flags);
             return 1;
         }
     }
-    GLRenderer::Instance().DrawBitmap(xFp, yFp, img, sx0, sy0, sx1, sy1, flags);
+    GetRenderer().DrawBitmap(xFp, yFp, img, sx0, sy0, sx1, sy1, flags);
     return 1;
 }
 
 void __fastcall Hook_DrawLandscape(void*, void*, int xFp, int yFp, int height, int landIdAndFlags) {
-    GLRenderer::Instance().DrawLandscape(xFp, yFp, height, landIdAndFlags);
+    GetRenderer().DrawLandscape(xFp, yFp, height, landIdAndFlags);
 }
 
 int __fastcall Hook_CommitPaletteById(void* self, void*, int palId) {
     if (palId < 1 || palId >= 8) return 0;
     auto** palettes = reinterpret_cast<W2::ColourPalette**>(static_cast<uint8_t*>(self) + W2::OFF_DD_PALETTES);
     if (!palettes[palId]) return 0;
-    GLRenderer::Instance().SetBasePaletteEntries(palId, palettes[palId]);
+    GetRenderer().SetBasePaletteEntries(palId, palettes[palId]);
     return 1;
 }
 
@@ -1405,13 +1406,13 @@ int __fastcall Hook_CommitPalettePtr(void* self, void*, W2::ColourPalette* pal) 
         }
     }
     if (group > 0) {
-        GLRenderer::Instance().SetBasePaletteEntries(group, pal);
+        GetRenderer().SetBasePaletteEntries(group, pal);
     }
     return 1;
 }
 
 int __fastcall Hook_SetPaletteEntry(void*, void*, int index, char r, char g, char b) {
-    GLRenderer::Instance().SetSinglePaletteEntry(
+    GetRenderer().SetSinglePaletteEntry(
         index,
         static_cast<uint8_t>(r),
         static_cast<uint8_t>(g),
@@ -1420,7 +1421,7 @@ int __fastcall Hook_SetPaletteEntry(void*, void*, int index, char r, char g, cha
 }
 
 void __fastcall Hook_Flip(void*, void*) {
-    GLRenderer::Instance().Flip();
+    GetRenderer().Flip();
 }
 
 int __fastcall Hook_DrawFocus(void* self, void*, int xFp, int yFp) {
@@ -1428,7 +1429,7 @@ int __fastcall Hook_DrawFocus(void* self, void*, int xFp, int yFp) {
     int fy = yFp >> 16;
     W2::Field<int32_t>(self, W2::OFF_DD_FOCUS_X) = fx;
     W2::Field<int32_t>(self, W2::OFF_DD_FOCUS_Y) = fy;
-    GLRenderer::Instance().SetFocus(fx, fy);
+    GetRenderer().SetFocus(fx, fy);
     return fy;
 }
 
@@ -1444,7 +1445,7 @@ int __fastcall Hook_DrawWindow(void* self, void*, int x0Fp, int y0Fp, int x1Fp, 
     W2::Field<int32_t>(self, W2::OFF_DD_CLIP_Y0) = y0;
     W2::Field<int32_t>(self, W2::OFF_DD_CLIP_X1) = x1;
     W2::Field<int32_t>(self, W2::OFF_DD_CLIP_Y1) = y1;
-    GLRenderer::Instance().SetClipRect(x0, y0, x1, y1);
+    GetRenderer().SetClipRect(x0, y0, x1, y1);
     return 1;
 }
 
@@ -1463,7 +1464,7 @@ int __fastcall Hook_GameApplyFade(void* game, void*) {
     if (flashWhite != prevFlash || fadeBlack != prevFade) {
         float fb = std::clamp(static_cast<float>(fadeBlack) / 65536.0f, 0.0f, 1.0f);
         float fw = std::clamp(static_cast<float>(flashWhite) / 65536.0f, 0.0f, 1.0f);
-        GLRenderer::Instance().SetFadeState(fb, fw);
+        GetRenderer().SetFadeState(fb, fw);
         W2::Field<int32_t>(game, 0x250) = flashWhite;
         W2::Field<int32_t>(game, 0x254) = fadeBlack;
     }
@@ -1567,7 +1568,7 @@ W2::BitmapImage* __cdecl Hook_LoadGradientBitmap(W2::ColourPalette* pal, void* w
 
     W2::BitmapImage* bmp = origLoadBmp(pal, w2Stream);
     if (bmp && captured) {
-        GLRenderer::Instance().RegisterTrueColorBitmap(bmp, std::move(tc));
+        GetRenderer().RegisterTrueColorBitmap(bmp, std::move(tc));
         Log("Captured true-color 24-bit sky gradient (%dx%d)", bmp->width, bmp->height);
     }
     return bmp;
@@ -1665,7 +1666,7 @@ bool InstallHooks() {
 void ShutdownHooks(bool processTerminating) {
     RemoveSplitZoomHooks(processTerminating);
     if (!processTerminating) {
-        GLRenderer::Instance().Shutdown();
+        GetRenderer().Shutdown();
     }
 }
 

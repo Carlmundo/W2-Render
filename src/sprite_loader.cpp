@@ -175,12 +175,10 @@ static int NextPow2(int v) {
     return p;
 }
 
-bool TrueColorSprite::EnsureFrameUploaded(int frameIndex, GLenum minMagFilter, bool supportsNPOT, GLenum clampWrap) {
+bool TrueColorSprite::DecodeFramePixels(int frameIndex, bool supportsNPOT, bool bgraOrder,
+                                        int& outTexW, int& outTexH, std::vector<uint32_t>& outPixels) {
     if (frameIndex < 0 || frameIndex >= static_cast<int>(frames.size())) return false;
     SpriteFrame& fr = frames[frameIndex];
-    if (fr.uploaded) return fr.texture != 0;
-    fr.uploaded = true;
-
     if (fr.width <= 0 || fr.height <= 0) return false;
 
     const uint8_t* srcPixels = nullptr;
@@ -218,24 +216,46 @@ bool TrueColorSprite::EnsureFrameUploaded(int frameIndex, GLenum minMagFilter, b
     const int texH = supportsNPOT ? fr.height : NextPow2(fr.height);
     fr.texWidth = texW;
     fr.texHeight = texH;
+    outTexW = texW;
+    outTexH = texH;
 
-    std::vector<uint32_t> rgba(static_cast<size_t>(texW) * static_cast<size_t>(texH), 0);
+    auto convertColor = [&](uint32_t rgba) -> uint32_t {
+        if (!bgraOrder) return rgba;
+        // RGBA (0xAABBGGRR) -> D3DFMT_A8R8G8B8 (0xAARRGGBB)
+        return (rgba & 0xFF00FF00u) | ((rgba & 0x000000FFu) << 16) | ((rgba & 0x00FF0000u) >> 16);
+    };
+
+    outPixels.assign(static_cast<size_t>(texW) * static_cast<size_t>(texH), 0);
     if (texW == fr.width && texH == fr.height) {
         const size_t pixelCount = static_cast<size_t>(fr.width) * static_cast<size_t>(fr.height);
         const size_t copyCount = std::min(pixelCount, availableBytes);
         for (size_t i = 0; i < copyCount; ++i) {
-            rgba[i] = paletteRGBA[srcPixels[i]];
+            outPixels[i] = convertColor(paletteRGBA[srcPixels[i]]);
         }
     } else {
         for (int row = 0; row < fr.height; ++row) {
             size_t srcOff = static_cast<size_t>(row) * static_cast<size_t>(fr.width);
             if (srcOff >= availableBytes) break;
             size_t cols = std::min<size_t>(static_cast<size_t>(fr.width), availableBytes - srcOff);
-            uint32_t* dstRow = rgba.data() + static_cast<size_t>(row) * static_cast<size_t>(texW);
+            uint32_t* dstRow = outPixels.data() + static_cast<size_t>(row) * static_cast<size_t>(texW);
             for (size_t col = 0; col < cols; ++col) {
-                dstRow[col] = paletteRGBA[srcPixels[srcOff + col]];
+                dstRow[col] = convertColor(paletteRGBA[srcPixels[srcOff + col]]);
             }
         }
+    }
+    return true;
+}
+
+bool TrueColorSprite::EnsureFrameUploaded(int frameIndex, GLenum minMagFilter, bool supportsNPOT, GLenum clampWrap) {
+    if (frameIndex < 0 || frameIndex >= static_cast<int>(frames.size())) return false;
+    SpriteFrame& fr = frames[frameIndex];
+    if (fr.uploaded) return fr.texture != 0;
+    fr.uploaded = true;
+
+    int texW = 0, texH = 0;
+    std::vector<uint32_t> rgba;
+    if (!DecodeFramePixels(frameIndex, supportsNPOT, false, texW, texH, rgba)) {
+        return false;
     }
 
     GLuint tex = 0;
