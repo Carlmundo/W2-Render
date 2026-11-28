@@ -555,25 +555,18 @@ void D3D9Renderer::UpdatePresentRect() {
     int refH = (aspectH_ > 0) ? aspectH_ : renderH_;
     if (refW <= 0 || refH <= 0) return;
 
-    if (GetConfig().keepAspectRatio) {
-        double srcAspect = static_cast<double>(refW) / static_cast<double>(refH);
-        double dstAspect = static_cast<double>(clientW_) / static_cast<double>(clientH_);
-        if (dstAspect > srcAspect) {
-            presentH_ = clientH_;
-            presentW_ = std::max(1, static_cast<int>(std::lround(clientH_ * srcAspect)));
-            presentX_ = (clientW_ - presentW_) / 2;
-            presentY_ = 0;
-        } else {
-            presentW_ = clientW_;
-            presentH_ = std::max(1, static_cast<int>(std::lround(clientW_ / srcAspect)));
-            presentX_ = 0;
-            presentY_ = (clientH_ - presentH_) / 2;
-        }
-    } else {
-        presentX_ = 0;
-        presentY_ = 0;
-        presentW_ = clientW_;
+    double srcAspect = static_cast<double>(refW) / static_cast<double>(refH);
+    double dstAspect = static_cast<double>(clientW_) / static_cast<double>(clientH_);
+    if (dstAspect > srcAspect) {
         presentH_ = clientH_;
+        presentW_ = std::max(1, static_cast<int>(std::lround(clientH_ * srcAspect)));
+        presentX_ = (clientW_ - presentW_) / 2;
+        presentY_ = 0;
+    } else {
+        presentW_ = clientW_;
+        presentH_ = std::max(1, static_cast<int>(std::lround(clientW_ / srcAspect)));
+        presentX_ = 0;
+        presentY_ = (clientH_ - presentH_) / 2;
     }
 }
 

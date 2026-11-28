@@ -55,8 +55,6 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "VSync = 1\r\n\r\n"
         "; Allow Alt+Enter to toggle between windowed and borderless fullscreen\r\n"
         "AltEnter = 1\r\n\r\n"
-        "; KeepAspectRatio - 0 = stretch, 1 = letterboxed\r\n"
-        "KeepAspectRatio = 1\r\n\r\n"
         "[Quality]\r\n"
         "; Texture filter - nearest or bicubic (original or smooth)\r\n"
         "TextureFilter = bicubic\r\n\r\n"
@@ -151,7 +149,6 @@ void LoadConfig(HMODULE hModule) {
     g_config.centerWindow = GetPrivateProfileIntA("Display", "CenterWindow", 1, ini) != 0;
     g_config.vsync = GetPrivateProfileIntA("Display", "VSync", 1, ini) != 0;
     g_config.altEnterToggle = GetPrivateProfileIntA("Display", "AltEnter", 1, ini) != 0;
-    g_config.keepAspectRatio = GetPrivateProfileIntA("Display", "KeepAspectRatio", 1, ini) != 0;
 
     GetPrivateProfileStringA("Quality", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
     std::string filt = ToLower(buf);
