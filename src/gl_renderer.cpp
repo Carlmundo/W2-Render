@@ -29,57 +29,117 @@ uniform float uAlpha;
 uniform float uFadeBlack;
 uniform float uFlashWhite;
 uniform int uOpaque;
-uniform int uFilterMode; // 0 = hardware (nearest/linear), 1 = sharp bilinear, 2 = Catmull-Rom bicubic
+uniform int uFilterMode; // 0 = direct, 1 = alpha-safe 5-tap bicubic, 2 = nearest snap, 3 = opaque 5-tap bicubic
 uniform vec2 uTexSize;
 uniform vec2 uMaxTexel;
 out vec4 FragColor;
 
-vec4 sampleBicubic(vec2 uv) {
-    vec2 tc = uv * uTexSize - 0.5;
-    vec2 f = fract(tc);
-    vec2 base = floor(tc);
-    vec2 f2 = f * f;
-    vec2 f3 = f2 * f;
-
-    vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;
-    vec2 w1 =  1.5 * f3 - 2.5 * f2 + 1.0;
-    vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
-    vec2 w3 =  0.5 * f3 - 0.5 * f2;
-
-    ivec2 iMax = (uMaxTexel.x >= 0.0) ? ivec2(uMaxTexel) : (ivec2(uTexSize) - ivec2(1));
-    iMax = max(iMax, ivec2(0));
-    ivec2 iBase = ivec2(base);
-    float wx[4] = float[4](w0.x, w1.x, w2.x, w3.x);
-    float wy[4] = float[4](w0.y, w1.y, w2.y, w3.y);
-
-    vec4 sum = vec4(0.0);
-    for (int j = 0; j < 4; ++j) {
-        int sy = clamp(iBase.y + j - 1, 0, iMax.y);
-        vec4 row = vec4(0.0);
-        for (int i = 0; i < 4; ++i) {
-            int sx = clamp(iBase.x + i - 1, 0, iMax.x);
-            row += texelFetch(uTex, ivec2(sx, sy), 0) * wx[i];
-        }
-        sum += row * wy[j];
+vec2 clampSampleUV(vec2 uv) {
+    if (uMaxTexel.x >= 0.0) {
+        vec2 minUv = vec2(0.5) / uTexSize;
+        vec2 maxUv = (uMaxTexel + 0.5) / uTexSize;
+        return clamp(uv, minUv, maxUv);
     }
-    return clamp(sum, 0.0, 1.0);
+    return uv;
+}
+
+vec4 sampleBicubic5TapOpaque(vec2 uv) {
+    vec2 invTexSize = 1.0 / uTexSize;
+    vec2 samplePos = uv * uTexSize;
+    vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    vec2 f = samplePos - texPos1;
+
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    vec2 w12 = w1 + w2;
+    vec2 offset12 = w2 / w12;
+
+    vec2 texPos0  = (texPos1 - 1.0) * invTexSize;
+    vec2 texPos3  = (texPos1 + 2.0) * invTexSize;
+    vec2 texPos12 = (texPos1 + offset12) * invTexSize;
+
+    float wtm = w12.x * w0.y;
+    float wml = w0.x * w12.y;
+    float wmm = w12.x * w12.y;
+    float wmr = w3.x * w12.y;
+    float wbm = w12.x * w3.y;
+
+    vec3 result = vec3(0.0);
+    result += texture(uTex, clampSampleUV(vec2(texPos12.x, texPos0.y))).rgb * wtm;
+    result += texture(uTex, clampSampleUV(vec2(texPos0.x,  texPos12.y))).rgb * wml;
+    result += texture(uTex, clampSampleUV(vec2(texPos12.x, texPos12.y))).rgb * wmm;
+    result += texture(uTex, clampSampleUV(vec2(texPos3.x,  texPos12.y))).rgb * wmr;
+    result += texture(uTex, clampSampleUV(vec2(texPos12.x, texPos3.y))).rgb * wbm;
+
+    vec3 rgb = clamp(result / (wtm + wml + wmm + wmr + wbm), 0.0, 1.0);
+    return vec4(rgb, 1.0);
+}
+
+vec4 sampleBicubic5TapAlpha(vec2 uv) {
+    vec2 invTexSize = 1.0 / uTexSize;
+    vec2 samplePos = uv * uTexSize;
+    vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    vec2 f = samplePos - texPos1;
+
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    vec2 w12 = w1 + w2;
+    vec2 offset12 = w2 / w12;
+
+    vec2 texPos0  = (texPos1 - 1.0) * invTexSize;
+    vec2 texPos3  = (texPos1 + 2.0) * invTexSize;
+    vec2 texPos12 = (texPos1 + offset12) * invTexSize;
+
+    float wtm = w12.x * w0.y;
+    float wml = w0.x * w12.y;
+    float wmm = w12.x * w12.y;
+    float wmr = w3.x * w12.y;
+    float wbm = w12.x * w3.y;
+
+    vec4 ttm = texture(uTex, clampSampleUV(vec2(texPos12.x, texPos0.y)));
+    vec4 tml = texture(uTex, clampSampleUV(vec2(texPos0.x,  texPos12.y)));
+    vec4 tmm = texture(uTex, clampSampleUV(vec2(texPos12.x, texPos12.y)));
+    vec4 tmr = texture(uTex, clampSampleUV(vec2(texPos3.x,  texPos12.y)));
+    vec4 tbm = texture(uTex, clampSampleUV(vec2(texPos12.x, texPos3.y)));
+
+    float aOut = texture(uTex, clampSampleUV(uv)).a;
+    if (aOut < 0.004 || tmm.a < 0.004) {
+        return vec4(0.0);
+    }
+
+    vec3 cmm = tmm.rgb / tmm.a;
+    vec3 ctm = (ttm.a > 0.004) ? (ttm.rgb / ttm.a) : cmm;
+    vec3 cml = (tml.a > 0.004) ? (tml.rgb / tml.a) : cmm;
+    vec3 cmr = (tmr.a > 0.004) ? (tmr.rgb / tmr.a) : cmm;
+    vec3 cbm = (tbm.a > 0.004) ? (tbm.rgb / tbm.a) : cmm;
+
+    float etm = wtm * ttm.a;
+    float eml = wml * tml.a;
+    float emr = wmr * tmr.a;
+    float ebm = wbm * tbm.a;
+
+    vec3 rgb = (cmm * wmm + ctm * etm + cml * eml + cmr * emr + cbm * ebm) / (wmm + etm + eml + emr + ebm);
+    return vec4(clamp(rgb, 0.0, 1.0), aOut);
 }
 
 void main() {
     vec4 col;
-    if (uFilterMode == 2) {
-        col = sampleBicubic(vUV);
+    if (uFilterMode == 3) {
+        col = sampleBicubic5TapOpaque(vUV);
+    } else if (uFilterMode == 2) {
+        ivec2 iMax = (uMaxTexel.x >= 0.0) ? ivec2(uMaxTexel) : (ivec2(uTexSize) - ivec2(1));
+        ivec2 tc = clamp(ivec2(floor(vUV * uTexSize)), ivec2(0), max(iMax, ivec2(0)));
+        col = texelFetch(uTex, tc, 0);
+    } else if (uFilterMode == 1) {
+        col = (uOpaque != 0) ? sampleBicubic5TapOpaque(vUV) : sampleBicubic5TapAlpha(vUV);
     } else {
         vec2 uv = vUV;
-        if (uFilterMode == 1) {
-            // Sharp bilinear: crisp pixel interiors with 1px anti-aliased transitions
-            vec2 texel = uv * uTexSize - 0.5;
-            vec2 texelFloor = floor(texel);
-            vec2 f = fract(texel);
-            vec2 fw = max(fwidth(texel), vec2(0.0001));
-            vec2 region = clamp((f - 0.5) / fw + 0.5, 0.0, 1.0);
-            uv = (texelFloor + 0.5 + region) / uTexSize;
-        }
         if (uMaxTexel.x >= 0.0) {
             vec2 maxUv = (uMaxTexel + 0.5) / uTexSize;
             uv = clamp(uv, vec2(0.0), maxUv);
@@ -88,12 +148,8 @@ void main() {
     }
     if (uOpaque != 0) {
         col.a = 1.0;
-    } else {
-        if (col.a < 0.004) {
-            discard;
-        }
-        // Un-premultiply filtered transparent edges to eliminate dark halos
-        col.rgb = clamp(col.rgb / col.a, 0.0, 1.0);
+    } else if (col.a < 0.004) {
+        discard;
     }
     if (uFlashWhite > 0.0) {
         col.rgb = mix(col.rgb, vec3(1.0), uFlashWhite);
@@ -159,60 +215,112 @@ uniform int uFilterMode;
 uniform vec2 uTexSize;
 uniform vec2 uMaxTexel;
 
-vec4 fetchClamped(vec2 coord, vec2 maxT) {
-    vec2 c = clamp(coord, vec2(0.0), maxT);
-    return texture2D(uTex, (c + 0.5) / uTexSize);
+vec2 clampSampleUV20(vec2 uv) {
+    if (uMaxTexel.x >= 0.0) {
+        vec2 minUv = vec2(0.5) / uTexSize;
+        vec2 maxUv = (uMaxTexel + 0.5) / uTexSize;
+        return clamp(uv, minUv, maxUv);
+    }
+    return uv;
 }
 
-vec4 sampleBicubic20(vec2 uv) {
-    vec2 tc = uv * uTexSize - 0.5;
-    vec2 f = fract(tc);
-    vec2 base = floor(tc);
-    vec2 f2 = f * f;
-    vec2 f3 = f2 * f;
+vec4 sampleBicubic5TapOpaque20(vec2 uv) {
+    vec2 invTexSize = 1.0 / uTexSize;
+    vec2 samplePos = uv * uTexSize;
+    vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    vec2 f = samplePos - texPos1;
 
-    vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;
-    vec2 w1 =  1.5 * f3 - 2.5 * f2 + 1.0;
-    vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
-    vec2 w3 =  0.5 * f3 - 0.5 * f2;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
 
-    vec2 maxT = (uMaxTexel.x >= 0.0) ? uMaxTexel : (uTexSize - vec2(1.0));
-    maxT = max(maxT, vec2(0.0));
+    vec2 w12 = w1 + w2;
+    vec2 offset12 = w2 / w12;
 
-    vec4 r0 = fetchClamped(base + vec2(-1.0, -1.0), maxT) * w0.x
-            + fetchClamped(base + vec2( 0.0, -1.0), maxT) * w1.x
-            + fetchClamped(base + vec2( 1.0, -1.0), maxT) * w2.x
-            + fetchClamped(base + vec2( 2.0, -1.0), maxT) * w3.x;
-    vec4 r1 = fetchClamped(base + vec2(-1.0,  0.0), maxT) * w0.x
-            + fetchClamped(base + vec2( 0.0,  0.0), maxT) * w1.x
-            + fetchClamped(base + vec2( 1.0,  0.0), maxT) * w2.x
-            + fetchClamped(base + vec2( 2.0,  0.0), maxT) * w3.x;
-    vec4 r2 = fetchClamped(base + vec2(-1.0,  1.0), maxT) * w0.x
-            + fetchClamped(base + vec2( 0.0,  1.0), maxT) * w1.x
-            + fetchClamped(base + vec2( 1.0,  1.0), maxT) * w2.x
-            + fetchClamped(base + vec2( 2.0,  1.0), maxT) * w3.x;
-    vec4 r3 = fetchClamped(base + vec2(-1.0,  2.0), maxT) * w0.x
-            + fetchClamped(base + vec2( 0.0,  2.0), maxT) * w1.x
-            + fetchClamped(base + vec2( 1.0,  2.0), maxT) * w2.x
-            + fetchClamped(base + vec2( 2.0,  2.0), maxT) * w3.x;
+    vec2 texPos0  = (texPos1 - 1.0) * invTexSize;
+    vec2 texPos3  = (texPos1 + 2.0) * invTexSize;
+    vec2 texPos12 = (texPos1 + offset12) * invTexSize;
 
-    return clamp(r0 * w0.y + r1 * w1.y + r2 * w2.y + r3 * w3.y, 0.0, 1.0);
+    float wtm = w12.x * w0.y;
+    float wml = w0.x * w12.y;
+    float wmm = w12.x * w12.y;
+    float wmr = w3.x * w12.y;
+    float wbm = w12.x * w3.y;
+
+    vec3 result = vec3(0.0);
+    result += texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos0.y))).rgb * wtm;
+    result += texture2D(uTex, clampSampleUV20(vec2(texPos0.x,  texPos12.y))).rgb * wml;
+    result += texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos12.y))).rgb * wmm;
+    result += texture2D(uTex, clampSampleUV20(vec2(texPos3.x,  texPos12.y))).rgb * wmr;
+    result += texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos3.y))).rgb * wbm;
+
+    vec3 rgb = clamp(result / (wtm + wml + wmm + wmr + wbm), 0.0, 1.0);
+    return vec4(rgb, 1.0);
+}
+
+vec4 sampleBicubic5TapAlpha20(vec2 uv) {
+    vec2 invTexSize = 1.0 / uTexSize;
+    vec2 samplePos = uv * uTexSize;
+    vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    vec2 f = samplePos - texPos1;
+
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    vec2 w12 = w1 + w2;
+    vec2 offset12 = w2 / w12;
+
+    vec2 texPos0  = (texPos1 - 1.0) * invTexSize;
+    vec2 texPos3  = (texPos1 + 2.0) * invTexSize;
+    vec2 texPos12 = (texPos1 + offset12) * invTexSize;
+
+    float wtm = w12.x * w0.y;
+    float wml = w0.x * w12.y;
+    float wmm = w12.x * w12.y;
+    float wmr = w3.x * w12.y;
+    float wbm = w12.x * w3.y;
+
+    vec4 ttm = texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos0.y)));
+    vec4 tml = texture2D(uTex, clampSampleUV20(vec2(texPos0.x,  texPos12.y)));
+    vec4 tmm = texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos12.y)));
+    vec4 tmr = texture2D(uTex, clampSampleUV20(vec2(texPos3.x,  texPos12.y)));
+    vec4 tbm = texture2D(uTex, clampSampleUV20(vec2(texPos12.x, texPos3.y)));
+
+    float aOut = texture2D(uTex, clampSampleUV20(uv)).a;
+    if (aOut < 0.004 || tmm.a < 0.004) {
+        return vec4(0.0);
+    }
+
+    vec3 cmm = tmm.rgb / tmm.a;
+    vec3 ctm = (ttm.a > 0.004) ? (ttm.rgb / ttm.a) : cmm;
+    vec3 cml = (tml.a > 0.004) ? (tml.rgb / tml.a) : cmm;
+    vec3 cmr = (tmr.a > 0.004) ? (tmr.rgb / tmr.a) : cmm;
+    vec3 cbm = (tbm.a > 0.004) ? (tbm.rgb / tbm.a) : cmm;
+
+    float etm = wtm * ttm.a;
+    float eml = wml * tml.a;
+    float emr = wmr * tmr.a;
+    float ebm = wbm * tbm.a;
+
+    vec3 rgb = (cmm * wmm + ctm * etm + cml * eml + cmr * emr + cbm * ebm) / (wmm + etm + eml + emr + ebm);
+    return vec4(clamp(rgb, 0.0, 1.0), aOut);
 }
 
 void main() {
     vec4 col;
-    if (uFilterMode == 2) {
-        col = sampleBicubic20(vUV);
+    if (uFilterMode == 3) {
+        col = sampleBicubic5TapOpaque20(vUV);
+    } else if (uFilterMode == 2) {
+        vec2 maxT = (uMaxTexel.x >= 0.0) ? uMaxTexel : (uTexSize - vec2(1.0));
+        vec2 tc = clamp(floor(vUV * uTexSize), vec2(0.0), max(maxT, vec2(0.0)));
+        col = texture2D(uTex, (tc + 0.5) / uTexSize);
+    } else if (uFilterMode == 1) {
+        col = (uOpaque != 0) ? sampleBicubic5TapOpaque20(vUV) : sampleBicubic5TapAlpha20(vUV);
     } else {
         vec2 uv = vUV;
-        if (uFilterMode == 1) {
-            vec2 texel = uv * uTexSize - 0.5;
-            vec2 texelFloor = floor(texel);
-            vec2 f = fract(texel);
-            vec2 fw = max(fwidth(texel), vec2(0.0001));
-            vec2 region = clamp((f - 0.5) / fw + 0.5, 0.0, 1.0);
-            uv = (texelFloor + 0.5 + region) / uTexSize;
-        }
         if (uMaxTexel.x >= 0.0) {
             vec2 maxUv = (uMaxTexel + 0.5) / uTexSize;
             uv = clamp(uv, vec2(0.0), maxUv);
@@ -221,11 +329,8 @@ void main() {
     }
     if (uOpaque != 0) {
         col.a = 1.0;
-    } else {
-        if (col.a < 0.004) {
-            discard;
-        }
-        col.rgb = clamp(col.rgb / col.a, 0.0, 1.0);
+    } else if (col.a < 0.004) {
+        discard;
     }
     if (uFlashWhite > 0.0) {
         col.rgb = mix(col.rgb, vec3(1.0), uFlashWhite);
@@ -479,6 +584,7 @@ void GLRenderer::Shutdown() {
         }
         if (gradTex_) { glDeleteTextures(1, &gradTex_); gradTex_ = 0; }
         if (dynBmpTex_) { glDeleteTextures(1, &dynBmpTex_); dynBmpTex_ = 0; }
+        DestroyWorldFbo();
         if (quadVbo_ && GL::DeleteBuffers) { GL::DeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
         if (quadVao_ && GL::DeleteVertexArrays) { GL::DeleteVertexArrays(1, &quadVao_); quadVao_ = 0; }
         if (solidVbo_ && GL::DeleteBuffers) { GL::DeleteBuffers(1, &solidVbo_); solidVbo_ = 0; }
@@ -833,6 +939,9 @@ void GLRenderer::SetLogicalResolution(int width, int height) {
 }
 
 void GLRenderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
+    if (enabled && worldFboActive_) {
+        FlushWorldFbo();
+    }
     uiMode_ = enabled;
     uiScaleX_ = (uiScaleX > 0.05f) ? uiScaleX : 1.0f;
     uiScaleY_ = (uiScaleY > 0.05f) ? uiScaleY : 1.0f;
@@ -876,9 +985,144 @@ void GLRenderer::UpdatePresentRect() {
     }
 }
 
+bool GLRenderer::ShouldUseWorldFbo() const {
+    return GetConfig().textureFilter == TextureFilter::Bicubic &&
+           backend_ != GLBackend::GL11 &&
+           supportsNPOT_ &&
+           GL::HasFboSupport() &&
+           renderW_ > 0 && renderH_ > 0 &&
+           presentW_ > 0 && presentH_ > 0 &&
+           (renderW_ != presentW_ || renderH_ != presentH_);
+}
+
+bool GLRenderer::EnsureWorldFbo() {
+    if (!GL::HasFboSupport() || renderW_ <= 0 || renderH_ <= 0) return false;
+    if (worldFbo_ && worldTex_ && worldFboW_ == renderW_ && worldFboH_ == renderH_) {
+        return true;
+    }
+
+    if (!worldTex_) {
+        glGenTextures(1, &worldTex_);
+    }
+    glBindTexture(GL_TEXTURE_2D, worldTex_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clampWrapMode_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clampWrapMode_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, renderW_, renderH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    if (!worldFbo_) {
+        GL::GenFramebuffers(1, &worldFbo_);
+    }
+    GL::BindFramebuffer(GL_FRAMEBUFFER, worldFbo_);
+    GL::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, worldTex_, 0);
+    GLenum status = GL::CheckFramebufferStatus(GL_FRAMEBUFFER);
+    GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        Log("World FBO incomplete (status=0x%X); using direct rendering.", status);
+        DestroyWorldFbo();
+        return false;
+    }
+
+    worldFboW_ = renderW_;
+    worldFboH_ = renderH_;
+    return true;
+}
+
+void GLRenderer::DestroyWorldFbo() {
+    if (worldFbo_ && GL::BindFramebuffer && GL::DeleteFramebuffers) {
+        GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        GL::DeleteFramebuffers(1, &worldFbo_);
+        worldFbo_ = 0;
+    }
+    if (worldTex_) {
+        glDeleteTextures(1, &worldTex_);
+        worldTex_ = 0;
+    }
+    worldFboW_ = 0;
+    worldFboH_ = 0;
+    worldFboActive_ = false;
+    worldFboFlushed_ = false;
+}
+
+void GLRenderer::BeginWorldFbo() {
+    if (worldFboActive_ || worldFboFlushed_ || !ShouldUseWorldFbo()) return;
+    if (!EnsureWorldFbo()) return;
+
+    GL::BindFramebuffer(GL_FRAMEBUFFER, worldFbo_);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, worldFboW_, worldFboH_);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    worldFboActive_ = true;
+}
+
+void GLRenderer::FlushWorldFbo() {
+    if (!worldFboActive_) return;
+    worldFboActive_ = false;
+    worldFboFlushed_ = true;
+
+    GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!worldTex_ || presentW_ <= 0 || presentH_ <= 0) return;
+
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(presentX_, presentY_, presentW_, presentH_);
+
+    GL::UseProgram(texProg_);
+    GL::Uniform2f(texLocViewport_, static_cast<float>(presentW_), static_cast<float>(presentH_));
+    GL::Uniform1i(texLocSampler_, 0);
+    GL::Uniform1f(texLocAlpha_, 1.0f);
+    GL::Uniform1f(texLocFadeBlack_, 0.0f);
+    GL::Uniform1f(texLocFlashWhite_, 0.0f);
+    GL::Uniform1i(texLocOpaque_, 1);
+    GL::Uniform1i(texLocFilterMode_, 3);
+    GL::Uniform2f(texLocTexSize_, static_cast<float>(worldFboW_), static_cast<float>(worldFboH_));
+    GL::Uniform2f(texLocMaxTexel_, -1.0f, -1.0f);
+
+    GL::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, worldTex_);
+
+    float pw = static_cast<float>(presentW_);
+    float ph = static_cast<float>(presentH_);
+    const float verts[24] = {
+        0.0f, 0.0f, 0.0f, 1.0f,
+        pw,   0.0f, 1.0f, 1.0f,
+        pw,   ph,   1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        pw,   ph,   1.0f, 0.0f,
+        0.0f, ph,   0.0f, 0.0f,
+    };
+
+    if (backend_ == GLBackend::GL33) {
+        GL::BindVertexArray(quadVao_);
+        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        GL::BindVertexArray(0);
+    } else {
+        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+        GL::EnableVertexAttribArray(0);
+        GL::VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(0));
+        GL::EnableVertexAttribArray(1);
+        GL::VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(sizeof(float) * 2));
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        GL::DisableVertexAttribArray(1);
+        GL::DisableVertexAttribArray(0);
+        GL::BindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+}
+
 void GLRenderer::ClearBackbuffer() {
     if (!hdc_ || !hglrc_ || clientW_ <= 0 || clientH_ <= 0) return;
     wglMakeCurrent(hdc_, hglrc_);
+    if (GL::BindFramebuffer) {
+        GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    worldFboActive_ = false;
+    worldFboFlushed_ = false;
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, clientW_, clientH_);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -913,6 +1157,16 @@ void GLRenderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
 }
 
 void GLRenderer::ApplyScissor() {
+    if (worldFboActive_) {
+        int glX = std::clamp(clipX0_, 0, worldFboW_);
+        int glX1 = std::clamp(clipX1_, 0, worldFboW_);
+        int glY0 = std::clamp(clipY0_, 0, worldFboH_);
+        int glY1 = std::clamp(clipY1_, 0, worldFboH_);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(glX, worldFboH_ - glY1, std::max(0, glX1 - glX), std::max(0, glY1 - glY0));
+        return;
+    }
+
     if (presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) return;
     float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
     float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
@@ -1126,7 +1380,17 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
                                   float clampW, float clampH) {
     if (!initialized_ || !tex || presentW_ <= 0 || presentH_ <= 0) return;
 
-    glViewport(presentX_, presentY_, presentW_, presentH_);
+    if (physicalSpace) {
+        if (worldFboActive_) FlushWorldFbo();
+    } else if (!worldFboActive_ && !worldFboFlushed_ && ShouldUseWorldFbo()) {
+        BeginWorldFbo();
+    }
+
+    if (worldFboActive_) {
+        glViewport(0, 0, worldFboW_, worldFboH_);
+    } else {
+        glViewport(presentX_, presentY_, presentW_, presentH_);
+    }
     if (!customScissor) {
         ApplyScissor();
     }
@@ -1193,6 +1457,8 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
     float maxX = (clampW > 0.0f) ? (clampW - 1.0f) : -1.0f;
     float maxY = (clampH > 0.0f) ? (clampH - 1.0f) : -1.0f;
 
+    int effectiveFilter = (worldFboActive_ && filterMode == 1) ? 2 : filterMode;
+
     GL::UseProgram(texProg_);
     GL::Uniform2f(texLocViewport_, vpW, vpH);
     GL::Uniform1i(texLocSampler_, 0);
@@ -1200,7 +1466,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
     GL::Uniform1f(texLocFadeBlack_, fadeBlack_);
     GL::Uniform1f(texLocFlashWhite_, (paletteGroup == 2) ? flashWhite_ : 0.0f);
     GL::Uniform1i(texLocOpaque_, opaqueNoKey ? 1 : 0);
-    GL::Uniform1i(texLocFilterMode_, filterMode);
+    GL::Uniform1i(texLocFilterMode_, effectiveFilter);
     GL::Uniform2f(texLocTexSize_, texW, texH);
     GL::Uniform2f(texLocMaxTexel_, maxX, maxY);
 
@@ -1240,13 +1506,23 @@ void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int c
                                     bool physicalSpace, bool customScissor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
 
+    if (physicalSpace) {
+        if (worldFboActive_) FlushWorldFbo();
+    } else if (!worldFboActive_ && !worldFboFlushed_ && ShouldUseWorldFbo()) {
+        BeginWorldFbo();
+    }
+
     uint32_t rgba = basePalette_[colorIdx & 0xFF];
     float r = static_cast<float>(rgba & 0xFF) / 255.0f;
     float g = static_cast<float>((rgba >> 8) & 0xFF) / 255.0f;
     float b = static_cast<float>((rgba >> 16) & 0xFF) / 255.0f;
     int group = paletteGroup_[colorIdx & 0xFF];
 
-    glViewport(presentX_, presentY_, presentW_, presentH_);
+    if (worldFboActive_) {
+        glViewport(0, 0, worldFboW_, worldFboH_);
+    } else {
+        glViewport(presentX_, presentY_, presentW_, presentH_);
+    }
     if (!customScissor) {
         ApplyScissor();
     }
@@ -1346,9 +1622,7 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
     float cW = padded ? static_cast<float>(fr.width) : 0.0f;
     float cH = padded ? static_cast<float>(fr.height) : 0.0f;
 
-    TextureFilter tf = GetConfig().textureFilter;
-    int filterMode = (tf == TextureFilter::Bicubic) ? 2 :
-                     (tf == TextureFilter::SharpBilinear) ? 1 : 0;
+    int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
@@ -1482,9 +1756,7 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 
     float u1 = static_cast<float>(cw) / static_cast<float>(dynBmpTexW_);
     float v1 = static_cast<float>(ch) / static_cast<float>(dynBmpTexH_);
-    TextureFilter tf = GetConfig().textureFilter;
-    int filterMode = (tf == TextureFilter::Bicubic) ? 2 :
-                     (tf == TextureFilter::SharpBilinear) ? 1 : 0;
+    int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
@@ -1521,6 +1793,7 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 
 void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) {
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
+    if (worldFboActive_) FlushWorldFbo();
     int bw = img->width;
     int bh = img->height;
     if (bw <= 0 || bh <= 0 || presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) return;
@@ -1569,9 +1842,7 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float u
     int playersW = bw - textW;
     float scaledH = static_cast<float>(bh) * uiScaleY;
     float topY = static_cast<float>(cBot) - scaledH;
-    TextureFilter tf = GetConfig().textureFilter;
-    int filterMode = (tf == TextureFilter::Bicubic) ? 2 :
-                     (tf == TextureFilter::SharpBilinear) ? 1 : 0;
+    int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
     float invTexW = 1.0f / static_cast<float>(dynBmpTexW_);
     float invTexH = 1.0f / static_cast<float>(dynBmpTexH_);
 
@@ -1659,9 +1930,7 @@ void GLRenderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags)
     float u1 = static_cast<float>(slot.width) / static_cast<float>(slot.texWidth);
     float v1 = static_cast<float>(h) / static_cast<float>(slot.texHeight);
     bool padded = (slot.texWidth != slot.width || slot.texHeight != slot.height);
-    TextureFilter tf = GetConfig().textureFilter;
-    int filterMode = (tf == TextureFilter::Bicubic) ? 2 :
-                     (tf == TextureFilter::SharpBilinear) ? 1 : 0;
+    int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     DrawTexturedQuad(slot.tex,
                      static_cast<float>(drawX), static_cast<float>(drawY),
@@ -1850,6 +2119,7 @@ void GLRenderer::Flip() {
     if (!initialized_ || !hdc_ || !hglrc_) return;
     wglMakeCurrent(hdc_, hglrc_);
 
+    FlushWorldFbo();
     SwapBuffers(hdc_);
     ClearBackbuffer();
 }

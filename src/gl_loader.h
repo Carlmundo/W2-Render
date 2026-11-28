@@ -43,6 +43,9 @@ using GLintptr = ptrdiff_t;
 #define GL_LINK_STATUS                     0x8B82
 #define GL_INFO_LOG_LENGTH                 0x8B84
 #define GL_RGBA8                           0x8058
+#define GL_FRAMEBUFFER                     0x8D40
+#define GL_COLOR_ATTACHMENT0               0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE            0x8CD5
 
 // WGL function typedefs
 using PFNWGLCHOOSEPIXELFORMATARBPROC = BOOL (WINAPI*)(HDC, const int*, const FLOAT*, UINT, int*, UINT*);
@@ -81,6 +84,11 @@ using PFNGLUNIFORM1IPROC = void (APIENTRYP)(GLint, GLint);
 using PFNGLUNIFORM1FPROC = void (APIENTRYP)(GLint, GLfloat);
 using PFNGLUNIFORM2FPROC = void (APIENTRYP)(GLint, GLfloat, GLfloat);
 using PFNGLUNIFORM4FPROC = void (APIENTRYP)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
+using PFNGLGENFRAMEBUFFERSPROC = void (APIENTRYP)(GLsizei, GLuint*);
+using PFNGLDELETEFRAMEBUFFERSPROC = void (APIENTRYP)(GLsizei, const GLuint*);
+using PFNGLBINDFRAMEBUFFERPROC = void (APIENTRYP)(GLenum, GLuint);
+using PFNGLFRAMEBUFFERTEXTURE2DPROC = void (APIENTRYP)(GLenum, GLenum, GLenum, GLuint, GLint);
+using PFNGLCHECKFRAMEBUFFERSTATUSPROC = GLenum (APIENTRYP)(GLenum);
 
 namespace GL {
 
@@ -119,10 +127,16 @@ extern PFNGLUNIFORM1IPROC                       Uniform1i;
 extern PFNGLUNIFORM1FPROC                       Uniform1f;
 extern PFNGLUNIFORM2FPROC                       Uniform2f;
 extern PFNGLUNIFORM4FPROC                       Uniform4f;
+extern PFNGLGENFRAMEBUFFERSPROC                 GenFramebuffers;
+extern PFNGLDELETEFRAMEBUFFERSPROC              DeleteFramebuffers;
+extern PFNGLBINDFRAMEBUFFERPROC                 BindFramebuffer;
+extern PFNGLFRAMEBUFFERTEXTURE2DPROC            FramebufferTexture2D;
+extern PFNGLCHECKFRAMEBUFFERSTATUSPROC          CheckFramebufferStatus;
 
 bool LoadWglExtensions();
 bool LoadGl20Functions();
 bool LoadGl33Functions();
+bool HasFboSupport();
 void LoadOptionalSwapInterval();
 
 } // namespace GL

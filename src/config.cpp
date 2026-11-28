@@ -57,8 +57,8 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "KeepAspectRatio=1\r\n"
         "\r\n"
         "[Quality]\r\n"
-        "; TextureFilter: nearest (crisp pixels), linear (smooth), sharp (sharp bilinear), or bicubic (sharper smooth)\r\n"
-        "TextureFilter=linear\r\n"
+        "; TextureFilter: nearest (original) or bicubic (smooth)\r\n"
+        "TextureFilter=bicubic\r\n"
         "; SmoothSkyGradient: 1 = smooth 24-bit GPU sky gradient, 0 = classic 8px dithered sky\r\n"
         "SmoothSkyGradient=1\r\n"
         "\r\n"
@@ -145,16 +145,12 @@ void LoadConfig(HMODULE hModule) {
     g_config.altEnterToggle = GetPrivateProfileIntA("Display", "AltEnter", 1, ini) != 0;
     g_config.keepAspectRatio = GetPrivateProfileIntA("Display", "KeepAspectRatio", 1, ini) != 0;
 
-    GetPrivateProfileStringA("Quality", "TextureFilter", "linear", buf, sizeof(buf), ini);
+    GetPrivateProfileStringA("Quality", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
     std::string filt = ToLower(buf);
     if (filt == "nearest" || filt == "point" || filt == "pixel") {
         g_config.textureFilter = TextureFilter::Nearest;
-    } else if (filt == "sharp" || filt == "sharpbilinear" || filt == "sharp_bilinear") {
-        g_config.textureFilter = TextureFilter::SharpBilinear;
-    } else if (filt == "bicubic" || filt == "cubic" || filt == "catmull") {
-        g_config.textureFilter = TextureFilter::Bicubic;
     } else {
-        g_config.textureFilter = TextureFilter::Linear;
+        g_config.textureFilter = TextureFilter::Bicubic;
     }
 
     g_config.smoothSkyGradient = GetPrivateProfileIntA("Quality", "SmoothSkyGradient", 1, ini) != 0;

@@ -12,8 +12,6 @@ enum class DisplayMode {
 
 enum class TextureFilter {
     Nearest,
-    Linear,
-    SharpBilinear,
     Bicubic
 };
 
@@ -36,7 +34,7 @@ struct Config {
     bool vsync = true;
     bool altEnterToggle = true;
 
-    TextureFilter textureFilter = TextureFilter::Linear;
+    TextureFilter textureFilter = TextureFilter::Bicubic;
     bool smoothSkyGradient = true;
     bool keepAspectRatio = true;
 

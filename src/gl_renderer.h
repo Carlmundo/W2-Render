@@ -121,6 +121,11 @@ private:
     void RefreshLandscapeIfDirty(int landId);
     GLenum GetTextureFilterGL() const;
     int AlignTexDim(int dim) const;
+    bool ShouldUseWorldFbo() const;
+    bool EnsureWorldFbo();
+    void DestroyWorldFbo();
+    void BeginWorldFbo();
+    void FlushWorldFbo();
 
     bool initialized_ = false;
     GLBackend backend_ = GLBackend::None;
@@ -180,6 +185,14 @@ private:
     GLuint solidVao_ = 0;
     GLuint solidVbo_ = 0;
     size_t solidVboCapacity_ = 0;
+
+    // Offscreen world FBO for whole-frame 5-tap Catmull-Rom (bicubic) upscaling
+    GLuint worldFbo_ = 0;
+    GLuint worldTex_ = 0;
+    int worldFboW_ = 0;
+    int worldFboH_ = 0;
+    bool worldFboActive_ = false;
+    bool worldFboFlushed_ = false;
 
     // Reusable dynamic bitmap texture
     GLuint dynBmpTex_ = 0;

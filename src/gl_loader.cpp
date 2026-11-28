@@ -38,6 +38,11 @@ PFNGLUNIFORM1IPROC                       Uniform1i = nullptr;
 PFNGLUNIFORM1FPROC                       Uniform1f = nullptr;
 PFNGLUNIFORM2FPROC                       Uniform2f = nullptr;
 PFNGLUNIFORM4FPROC                       Uniform4f = nullptr;
+PFNGLGENFRAMEBUFFERSPROC                 GenFramebuffers = nullptr;
+PFNGLDELETEFRAMEBUFFERSPROC              DeleteFramebuffers = nullptr;
+PFNGLBINDFRAMEBUFFERPROC                 BindFramebuffer = nullptr;
+PFNGLFRAMEBUFFERTEXTURE2DPROC            FramebufferTexture2D = nullptr;
+PFNGLCHECKFRAMEBUFFERSTATUSPROC          CheckFramebufferStatus = nullptr;
 
 static void* GetAnyGLFunc(const char* name) {
     void* p = reinterpret_cast<void*>(wglGetProcAddress(name));
@@ -63,6 +68,30 @@ bool LoadWglExtensions() {
 void LoadOptionalSwapInterval() {
     wglSwapIntervalEXT = reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(
         GetAnyGLFunc("wglSwapIntervalEXT"));
+}
+
+static void LoadOptionalFboFunctions() {
+    GenFramebuffers = reinterpret_cast<PFNGLGENFRAMEBUFFERSPROC>(GetAnyGLFunc("glGenFramebuffers"));
+    DeleteFramebuffers = reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(GetAnyGLFunc("glDeleteFramebuffers"));
+    BindFramebuffer = reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(GetAnyGLFunc("glBindFramebuffer"));
+    FramebufferTexture2D = reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DPROC>(GetAnyGLFunc("glFramebufferTexture2D"));
+    CheckFramebufferStatus = reinterpret_cast<PFNGLCHECKFRAMEBUFFERSTATUSPROC>(GetAnyGLFunc("glCheckFramebufferStatus"));
+
+    if (!HasFboSupport()) {
+        GenFramebuffers = reinterpret_cast<PFNGLGENFRAMEBUFFERSPROC>(GetAnyGLFunc("glGenFramebuffersEXT"));
+        DeleteFramebuffers = reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(GetAnyGLFunc("glDeleteFramebuffersEXT"));
+        BindFramebuffer = reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(GetAnyGLFunc("glBindFramebufferEXT"));
+        FramebufferTexture2D = reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DPROC>(GetAnyGLFunc("glFramebufferTexture2DEXT"));
+        CheckFramebufferStatus = reinterpret_cast<PFNGLCHECKFRAMEBUFFERSTATUSPROC>(GetAnyGLFunc("glCheckFramebufferStatusEXT"));
+    }
+}
+
+bool HasFboSupport() {
+    return GenFramebuffers != nullptr &&
+           DeleteFramebuffers != nullptr &&
+           BindFramebuffer != nullptr &&
+           FramebufferTexture2D != nullptr &&
+           CheckFramebufferStatus != nullptr;
 }
 
 bool LoadGl20Functions() {
@@ -102,6 +131,7 @@ bool LoadGl20Functions() {
 #undef LOAD_GL
 
     LoadOptionalSwapInterval();
+    LoadOptionalFboFunctions();
     return true;
 }
 
