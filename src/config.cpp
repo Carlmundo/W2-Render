@@ -65,10 +65,8 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS interpolation (online safe)\r\n"
         "MotionInterpolation = 1\r\n\r\n"
         "[Zooming]\r\n"
-        "; Enable in-game zooming\r\n"
+        "; Enable in-game zooming (hold Ctrl to zoom UI)\r\n"
         "Enable = 1\r\n\r\n"
-        "; Split zoom - 1 = zooming world keeps UI at its own scale (hold Ctrl to zoom UI)\r\n"
-        "SplitZoom = 1\r\n\r\n"
         "; Zoom with mouse wheel (middle-click to reset)\r\n"
         "UseMouseWheel = 1\r\n\r\n"
         "; Zoom with keyboard keys (configured via rebind.exe / Keys.ini)\r\n"
@@ -168,7 +166,6 @@ void LoadConfig(HMODULE hModule) {
     g_config.motionInterpolation = GetPrivateProfileIntA("Quality", "MotionInterpolation", 1, ini) != 0;
 
     g_config.enableZoom = GetPrivateProfileIntA("Zooming", "Enable", 1, ini) != 0;
-    g_config.separateUI = GetPrivateProfileIntA("Zooming", "SplitZoom", 1, ini) != 0;
     g_config.useMouseWheel = GetPrivateProfileIntA("Zooming", "UseMouseWheel", 1, ini) != 0;
     g_config.useKeyboardZoom = GetPrivateProfileIntA("Zooming", "UseKeyboardZoom", 1, ini) != 0;
     g_config.useTouchscreenZoom = GetPrivateProfileIntA("Zooming", "UseTouchscreenZoom", 1, ini) != 0;
@@ -206,13 +203,13 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d LimitFPS=%d Filter=%s Interp=%d Zoom=%d SplitZoom=%d",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d LimitFPS=%d Filter=%s Interp=%d Zoom=%d",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
         g_config.windowWidth, g_config.windowHeight,
         g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
         g_config.motionInterpolation ? 1 : 0,
-        g_config.enableZoom ? 1 : 0, g_config.separateUI ? 1 : 0);
+        g_config.enableZoom ? 1 : 0);
     Log("Zoom keys (Keys.ini=%s): ZoomIn=0x%02X ZoomOut=0x%02X ZoomReset=0x%02X NumpadPlus=0x%02X NumpadMinus=0x%02X",
         FileExists(g_config.keysIniPath) ? "found" : "defaults",
         g_config.keyZoomIn, g_config.keyZoomOut, g_config.keyZoomReset,

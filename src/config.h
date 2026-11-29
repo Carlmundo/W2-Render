@@ -46,9 +46,8 @@ struct Config {
     bool smoothSkyGradient = true;
     bool motionInterpolation = true;
 
-    // Split Zoom ([Zooming] in render.ini + [Keys] in Keys.ini)
+    // Zooming ([Zooming] in render.ini + [Keys] in Keys.ini)
     bool enableZoom = true;
-    bool separateUI = true;
     bool useMouseWheel = true;
     bool useKeyboardZoom = true;
     bool useTouchscreenZoom = true;
