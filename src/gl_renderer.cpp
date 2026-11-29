@@ -953,9 +953,54 @@ void GLRenderer::SetLogicalResolution(int width, int height) {
     }
 }
 
+int GLRenderer::GetWorldPresentHeight() const {
+    if (!waterClamped_ || presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) {
+        return presentH_;
+    }
+    double scaleX = static_cast<double>(presentW_) / static_cast<double>(renderW_);
+    int h = static_cast<int>(std::lround(static_cast<double>(renderH_) * scaleX));
+    return std::clamp(h, 1, presentH_);
+}
+
+float GLRenderer::ComputeUIFocusY() const {
+    if (renderH_ <= 0) return 0.0f;
+    int wph = GetWorldPresentHeight();
+    if (wph < presentH_) {
+        float topPhys = static_cast<float>(worldTopClipPhys_);
+        float logicalSpan = static_cast<float>(std::max(1, renderH_ - worldTopClipLogical_));
+        float t = (static_cast<float>(focusY_) - static_cast<float>(worldTopClipLogical_)) / logicalSpan;
+        return topPhys + t * (static_cast<float>(presentH_) - topPhys);
+    }
+    return static_cast<float>(focusY_) * (static_cast<float>(presentH_) / static_cast<float>(renderH_));
+}
+
+void GLRenderer::EnsureWaterExtensionDrawn() {
+    if (waterExtensionDrawn_ || !initialized_ || !hdc_ || !hglrc_) return;
+    int wph = GetWorldPresentHeight();
+    if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
+    waterExtensionDrawn_ = true;
+    int fillTop = std::max(wph, worldTopClipPhys_);
+    if (fillTop >= presentH_) return;
+
+    wglMakeCurrent(hdc_, hglrc_);
+    ApplyPhysicalScissor(0, fillTop, presentW_, presentH_);
+    const float verts[12] = {
+        0.0f, static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(presentH_),
+        0.0f, static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(presentH_),
+        0.0f, static_cast<float>(presentH_),
+    };
+    DrawSolidTriangles(verts, 6, waterFillColorIdx_, true, true);
+}
+
 void GLRenderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
-    if (enabled && worldFboActive_) {
-        FlushWorldFbo();
+    if (enabled) {
+        if (worldFboActive_) {
+            FlushWorldFbo();
+        }
+        EnsureWaterExtensionDrawn();
     }
     uiMode_ = enabled;
     uiScaleX_ = (uiScaleX > 0.05f) ? uiScaleX : 1.0f;
@@ -1000,7 +1045,7 @@ bool GLRenderer::ShouldUseWorldFbo() const {
            GL::HasFboSupport() &&
            renderW_ > 0 && renderH_ > 0 &&
            presentW_ > 0 && presentH_ > 0 &&
-           (renderW_ != presentW_ || renderH_ != presentH_);
+           (renderW_ != presentW_ || renderH_ != GetWorldPresentHeight());
 }
 
 bool GLRenderer::EnsureWorldFbo() {
@@ -1074,10 +1119,11 @@ void GLRenderer::FlushWorldFbo() {
 
     GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (!worldTex_ || presentW_ <= 0 || presentH_ <= 0) return;
-    if (worldTopClipPhys_ >= presentH_) return;
+    int wph = GetWorldPresentHeight();
+    if (worldTopClipPhys_ >= wph) return;
 
-    if (worldTopClipPhys_ > 0) {
-        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, presentH_);
+    if (worldTopClipPhys_ > 0 || wph < presentH_) {
+        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, wph);
     } else {
         glDisable(GL_SCISSOR_TEST);
     }
@@ -1098,7 +1144,7 @@ void GLRenderer::FlushWorldFbo() {
     glBindTexture(GL_TEXTURE_2D, worldTex_);
 
     float pw = static_cast<float>(presentW_);
-    float ph = static_cast<float>(presentH_);
+    float quadH = static_cast<float>(wph);
     float du = (worldFboW_ > 0) ? (worldSubX_ / static_cast<float>(worldFboW_)) : 0.0f;
     float dv = (worldFboH_ > 0) ? (worldSubY_ / static_cast<float>(worldFboH_)) : 0.0f;
     float u0 = du;
@@ -1106,12 +1152,12 @@ void GLRenderer::FlushWorldFbo() {
     float v0 = 1.0f - dv;
     float v1 = -dv;
     const float verts[24] = {
-        0.0f, 0.0f, u0, v0,
-        pw,   0.0f, u1, v0,
-        pw,   ph,   u1, v1,
-        0.0f, 0.0f, u0, v0,
-        pw,   ph,   u1, v1,
-        0.0f, ph,   u0, v1,
+        0.0f, 0.0f,  u0, v0,
+        pw,   0.0f,  u1, v0,
+        pw,   quadH, u1, v1,
+        0.0f, 0.0f,  u0, v0,
+        pw,   quadH, u1, v1,
+        0.0f, quadH, u0, v1,
     };
 
     if (backend_ == GLBackend::GL33) {
@@ -1144,6 +1190,7 @@ void GLRenderer::ClearBackbuffer() {
     worldFboFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
+    waterExtensionDrawn_ = false;
     needsFrameClear_ = false;
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, clientW_, clientH_);
@@ -1200,14 +1247,18 @@ void GLRenderer::ApplyScissor() {
 
     if (presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) return;
     float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-    float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
+    int targetH = uiMode_ ? presentH_ : GetWorldPresentHeight();
+    float sy = static_cast<float>(targetH) / static_cast<float>(renderH_);
 
     int px0 = static_cast<int>(std::floor(clipX0_ * sx));
     int px1 = static_cast<int>(std::ceil(clipX1_ * sx));
     int py0 = static_cast<int>(std::floor(clipY0_ * sy));
     int py1 = static_cast<int>(std::ceil(clipY1_ * sy));
     if (worldTopClipPhys_ > 0 && clipY0_ > 0 && clipY0_ == worldTopClipLogical_) {
-        py0 = std::max(py0, worldTopClipPhys_);
+        py0 = uiMode_ ? worldTopClipPhys_ : std::max(py0, worldTopClipPhys_);
+    }
+    if (uiMode_ && clipY1_ >= renderH_) {
+        py1 = presentH_;
     }
 
     ApplyPhysicalScissor(px0, py0, px1, py1);
@@ -1424,7 +1475,8 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
     if (worldFboActive_) {
         glViewport(0, 0, worldFboW_, worldFboH_);
     } else {
-        glViewport(presentX_, presentY_, presentW_, presentH_);
+        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
+        glViewport(presentX_, presentY_ + (presentH_ - vpPhysH), presentW_, vpPhysH);
     }
     if (!customScissor) {
         ApplyScissor();
@@ -1557,7 +1609,8 @@ void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int c
     if (worldFboActive_) {
         glViewport(0, 0, worldFboW_, worldFboH_);
     } else {
-        glViewport(presentX_, presentY_, presentW_, presentH_);
+        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
+        glViewport(presentX_, presentY_ + (presentH_ - vpPhysH), presentW_, vpPhysH);
     }
     if (!customScissor) {
         ApplyScissor();
@@ -1662,9 +1715,8 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
         float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = static_cast<float>(focusY_) * sy;
+        float physFocusY = ComputeUIFocusY();
         float relX = static_cast<float>(xFlip ? (fr.ox + (xFp >> 16) - fr.width)
                                               : ((xFp >> 16) - fr.ox));
         float relY = static_cast<float>((yFp >> 16) - fr.oy);
@@ -1800,9 +1852,8 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
         float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = static_cast<float>(focusY_) * sy;
+        float physFocusY = ComputeUIFocusY();
         float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
         float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
         float qx0 = physFocusX + relX * uiScaleX_;
@@ -1872,7 +1923,7 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float u
     glBindTexture(GL_TEXTURE_2D, 0);
 
     float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-    float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
+    float sy = static_cast<float>(GetWorldPresentHeight()) / static_cast<float>(renderH_);
     int cLeft  = static_cast<int>(std::lround(clipX0_ * sx));
     int cTop   = static_cast<int>(std::lround(clipY0_ * sy));
     int cRight = static_cast<int>(std::lround(clipX1_ * sx));
@@ -2164,11 +2215,13 @@ void GLRenderer::Flip() {
     wglMakeCurrent(hdc_, hglrc_);
 
     FlushWorldFbo();
+    EnsureWaterExtensionDrawn();
     SwapBuffers(hdc_);
     worldFboActive_ = false;
     worldFboFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
+    waterExtensionDrawn_ = false;
     needsFrameClear_ = true;
 }
 

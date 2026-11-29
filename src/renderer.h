@@ -27,6 +27,9 @@ public:
     // Window & resolution management
     virtual void SetBaseAspectResolution(int width, int height) = 0;
     virtual void SetLogicalResolution(int width, int height) = 0;
+    virtual void SetWaterClamped(bool clamped) = 0;
+    virtual void SetWaterFillColor(int colorIdx) = 0;
+    virtual int GetWorldPresentHeight() const = 0;
     virtual void OnWindowResized(int clientWidth, int clientHeight) = 0;
     virtual void ToggleWindowedBorderless() = 0;
     virtual DisplayMode GetActiveDisplayMode() const = 0;

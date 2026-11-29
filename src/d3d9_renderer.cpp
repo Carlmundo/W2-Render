@@ -493,6 +493,7 @@ bool D3D9Renderer::ResetDevice() {
     worldRtFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
+    waterExtensionDrawn_ = false;
     needsFrameClear_ = true;
     return true;
 }
@@ -531,9 +532,53 @@ void D3D9Renderer::SetLogicalResolution(int width, int height) {
     }
 }
 
+int D3D9Renderer::GetWorldPresentHeight() const {
+    if (!waterClamped_ || presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) {
+        return presentH_;
+    }
+    double scaleX = static_cast<double>(presentW_) / static_cast<double>(renderW_);
+    int h = static_cast<int>(std::lround(static_cast<double>(renderH_) * scaleX));
+    return std::clamp(h, 1, presentH_);
+}
+
+float D3D9Renderer::ComputeUIFocusY() const {
+    if (renderH_ <= 0) return 0.0f;
+    int wph = GetWorldPresentHeight();
+    if (wph < presentH_) {
+        float topPhys = static_cast<float>(worldTopClipPhys_);
+        float logicalSpan = static_cast<float>(std::max(1, renderH_ - worldTopClipLogical_));
+        float t = (static_cast<float>(focusY_) - static_cast<float>(worldTopClipLogical_)) / logicalSpan;
+        return topPhys + t * (static_cast<float>(presentH_) - topPhys);
+    }
+    return static_cast<float>(focusY_) * (static_cast<float>(presentH_) / static_cast<float>(renderH_));
+}
+
+void D3D9Renderer::EnsureWaterExtensionDrawn() {
+    if (waterExtensionDrawn_ || !initialized_ || !device_) return;
+    int wph = GetWorldPresentHeight();
+    if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
+    waterExtensionDrawn_ = true;
+    int fillTop = std::max(wph, worldTopClipPhys_);
+    if (fillTop >= presentH_) return;
+
+    ApplyPhysicalScissor(0, fillTop, presentW_, presentH_);
+    const float verts[12] = {
+        0.0f, static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(presentH_),
+        0.0f, static_cast<float>(fillTop),
+        static_cast<float>(presentW_), static_cast<float>(presentH_),
+        0.0f, static_cast<float>(presentH_),
+    };
+    DrawSolidTriangles(verts, 6, waterFillColorIdx_, true, true);
+}
+
 void D3D9Renderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
-    if (enabled && worldRtActive_) {
-        FlushWorldRt();
+    if (enabled) {
+        if (worldRtActive_) {
+            FlushWorldRt();
+        }
+        EnsureWaterExtensionDrawn();
     }
     uiMode_ = enabled;
     uiScaleX_ = (uiScaleX > 0.05f) ? uiScaleX : 1.0f;
@@ -579,7 +624,7 @@ bool D3D9Renderer::ShouldUseWorldRt() const {
            supportsNPOT_ &&
            renderW_ > 0 && renderH_ > 0 &&
            presentW_ > 0 && presentH_ > 0 &&
-           (renderW_ != presentW_ || renderH_ != presentH_);
+           (renderW_ != presentW_ || renderH_ != GetWorldPresentHeight());
 }
 
 bool D3D9Renderer::EnsureWorldRt() {
@@ -640,10 +685,11 @@ void D3D9Renderer::FlushWorldRt() {
     if (!device_ || !backbufferSurf_) return;
     device_->SetRenderTarget(0, backbufferSurf_);
     if (!worldRtTex_ || presentW_ <= 0 || presentH_ <= 0) return;
-    if (worldTopClipPhys_ >= presentH_) return;
+    int wph = GetWorldPresentHeight();
+    if (worldTopClipPhys_ >= wph) return;
 
-    if (worldTopClipPhys_ > 0) {
-        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, presentH_);
+    if (worldTopClipPhys_ > 0 || wph < presentH_) {
+        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, wph);
     } else {
         device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
     }
@@ -656,6 +702,7 @@ void D3D9Renderer::FlushWorldRt() {
 
     float pw = static_cast<float>(presentW_);
     float ph = static_cast<float>(presentH_);
+    float quadH = static_cast<float>(wph);
     const float vsConst[4] = { 2.0f / pw, -2.0f / ph, -1.0f - 1.0f / pw, 1.0f + 1.0f / ph };
     const float psTexSz[4] = {
         static_cast<float>(worldRtW_), static_cast<float>(worldRtH_),
@@ -682,12 +729,12 @@ void D3D9Renderer::FlushWorldRt() {
     float v0 = dv;
     float v1 = 1.0f + dv;
     const PosUvVert verts[6] = {
-        { 0.0f, 0.0f, u0, v0 },
-        { pw,   0.0f, u1, v0 },
-        { pw,   ph,   u1, v1 },
-        { 0.0f, 0.0f, u0, v0 },
-        { pw,   ph,   u1, v1 },
-        { 0.0f, ph,   u0, v1 },
+        { 0.0f, 0.0f,  u0, v0 },
+        { pw,   0.0f,  u1, v0 },
+        { pw,   quadH, u1, v1 },
+        { 0.0f, 0.0f,  u0, v0 },
+        { pw,   quadH, u1, v1 },
+        { 0.0f, quadH, u0, v1 },
     };
     device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, verts, sizeof(PosUvVert));
     device_->SetTexture(0, nullptr);
@@ -701,6 +748,7 @@ void D3D9Renderer::ClearBackbuffer() {
     worldRtFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
+    waterExtensionDrawn_ = false;
     needsFrameClear_ = false;
     device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
     D3DVIEWPORT9 vp = { 0, 0, static_cast<DWORD>(clientW_), static_cast<DWORD>(clientH_), 0.0f, 1.0f };
@@ -780,14 +828,18 @@ void D3D9Renderer::ApplyScissor() {
 
     if (presentW_ <= 0 || presentH_ <= 0 || renderW_ <= 0 || renderH_ <= 0) return;
     float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-    float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
+    int targetH = uiMode_ ? presentH_ : GetWorldPresentHeight();
+    float sy = static_cast<float>(targetH) / static_cast<float>(renderH_);
 
     int px0 = static_cast<int>(std::floor(clipX0_ * sx));
     int px1 = static_cast<int>(std::ceil(clipX1_ * sx));
     int py0 = static_cast<int>(std::floor(clipY0_ * sy));
     int py1 = static_cast<int>(std::ceil(clipY1_ * sy));
     if (worldTopClipPhys_ > 0 && clipY0_ > 0 && clipY0_ == worldTopClipLogical_) {
-        py0 = std::max(py0, worldTopClipPhys_);
+        py0 = uiMode_ ? worldTopClipPhys_ : std::max(py0, worldTopClipPhys_);
+    }
+    if (uiMode_ && clipY1_ >= renderH_) {
+        py1 = presentH_;
     }
     ApplyPhysicalScissor(px0, py0, px1, py1);
 }
@@ -1066,9 +1118,10 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
     if (worldRtActive_) {
         vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
     } else {
+        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
         vp = {
             static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
-            static_cast<DWORD>(presentW_), static_cast<DWORD>(presentH_),
+            static_cast<DWORD>(presentW_), static_cast<DWORD>(vpPhysH),
             0.0f, 1.0f
         };
     }
@@ -1236,9 +1289,10 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
     if (worldRtActive_) {
         vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
     } else {
+        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
         vp = {
             static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
-            static_cast<DWORD>(presentW_), static_cast<DWORD>(presentH_),
+            static_cast<DWORD>(presentW_), static_cast<DWORD>(vpPhysH),
             0.0f, 1.0f
         };
     }
@@ -1336,9 +1390,8 @@ void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameF
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
         float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = static_cast<float>(focusY_) * sy;
+        float physFocusY = ComputeUIFocusY();
         float relX = static_cast<float>(xFlip ? (fr.ox + (xFp >> 16) - fr.width)
                                               : ((xFp >> 16) - fr.ox));
         float relY = static_cast<float>((yFp >> 16) - fr.oy);
@@ -1478,9 +1531,8 @@ void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
         float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = static_cast<float>(focusY_) * sy;
+        float physFocusY = ComputeUIFocusY();
         float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
         float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
         float qx0 = physFocusX + relX * uiScaleX_;
@@ -1557,7 +1609,7 @@ void D3D9Renderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float
     SafeRelease(dstSurf);
 
     float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-    float sy = static_cast<float>(presentH_) / static_cast<float>(renderH_);
+    float sy = static_cast<float>(GetWorldPresentHeight()) / static_cast<float>(renderH_);
     int cLeft  = static_cast<int>(std::lround(clipX0_ * sx));
     int cTop   = static_cast<int>(std::lround(clipY0_ * sy));
     int cRight = static_cast<int>(std::lround(clipX1_ * sx));
@@ -1838,6 +1890,7 @@ void D3D9Renderer::Flip() {
     if (!initialized_ || !device_) return;
 
     FlushWorldRt();
+    EnsureWaterExtensionDrawn();
 
     if (inScene_) {
         device_->EndScene();
@@ -1855,6 +1908,7 @@ void D3D9Renderer::Flip() {
     worldRtFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
+    waterExtensionDrawn_ = false;
     needsFrameClear_ = true;
 }
 

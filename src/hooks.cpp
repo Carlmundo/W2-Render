@@ -134,6 +134,7 @@ bool g_uiScaleClockStarted = false;
 
 void* g_frameGlobal = nullptr;
 void* g_frameDisplay = nullptr;
+int g_framePresentH = 0;
 double g_worldScaleX = 1.0;
 double g_worldScaleY = 1.0;
 double g_uiScaleX = 1.0;
@@ -275,6 +276,9 @@ void PatchW2Resolution(int targetW, int targetH, bool patchInitSize) {
         W2::Field<uint32_t>(g_ddDisplay, W2::OFF_DD_HEIGHT) = h;
     }
 
+    int idealH = (g_zoomAspect > 0.01) ? RoundInt(static_cast<double>(targetW) * g_zoomAspect) : targetH;
+    bool waterClamped = (g_wateredScreenHeight < g_baseHeight) && (targetH < idealH);
+    GetRenderer().SetWaterClamped(waterClamped);
     GetRenderer().SetLogicalResolution(targetW, targetH);
 }
 
@@ -312,16 +316,16 @@ void AdjustWorldZoomByDelta(double deltaUnits) {
                               ? g_zoomAspect
                               : (static_cast<double>(maxH) / static_cast<double>(maxW));
 
-    // Preserve display aspect ratio at both zoom limits so high zoom never stretches
+    // Preserve display aspect ratio at zoom limits; allow full map width even when water rises
     const double minW = std::max(240.0, 135.0 / aspect);
-    const double maxZoomW = std::max(minW, std::min(static_cast<double>(maxW), static_cast<double>(maxH) / aspect));
+    const double maxZoomW = std::max(minW, static_cast<double>(maxW));
 
     // Positive deltaUnits (scroll up / zoom in / pinch out) shrinks world viewport => zooms IN
     double stepPerNotch = std::max(120.0, static_cast<double>(maxW) * 0.08);
     double pxDelta = -(deltaUnits / 120.0) * stepPerNotch;
 
     double newW = std::clamp(g_zoomW + pxDelta, minW, maxZoomW);
-    double newH = newW * aspect;
+    double newH = std::min(newW * aspect, static_cast<double>(maxH));
 
     int iw = RoundInt(newW);
     int ih = RoundInt(newH);
@@ -343,7 +347,6 @@ void ResetWorldZoom() {
     ComputeTargetResolution(g_requestedWidth, g_requestedHeight, targetW, targetH);
     g_zoomW = static_cast<double>(targetW);
     g_zoomH = static_cast<double>(targetH);
-    if (targetW > 0) g_zoomAspect = g_zoomH / g_zoomW;
     RequestWorldResize(targetW, targetH);
 }
 
@@ -643,8 +646,9 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             // Scale delta so 1 physical pixel moves 1 screen pixel in world space
             int pw = 0, ph = 0, px = 0, py = 0;
             GetRenderer().GetPresentRect(px, py, pw, ph);
+            int wph = GetRenderer().GetWorldPresentHeight();
             float scaleX = (pw > 0) ? (static_cast<float>(g_targetWidth) / static_cast<float>(pw)) : 1.0f;
-            float scaleY = (ph > 0) ? (static_cast<float>(g_targetHeight) / static_cast<float>(ph)) : 1.0f;
+            float scaleY = (wph > 0) ? (static_cast<float>(g_targetHeight) / static_cast<float>(wph)) : scaleX;
 
             g_mouseAccumX += static_cast<float>(mx - cx) * scaleX * sens;
             g_mouseAccumY += static_cast<float>(my - cy) * scaleY * sens;
@@ -736,6 +740,15 @@ using NativeSizeMethod   = int* (__thiscall*)(void*, int*, int*);
 using NativeMouseMethod  = int (__thiscall*)(void*, int*, int*, int*);
 using NativeDrawCompare  = int (__cdecl*)(const void*, const void*);
 
+int UILogicalHeight(int savedH) {
+    if (g_framePresentH > 0 && g_uiScaleY > 0.01) {
+        double chatRows = static_cast<double>(std::max(0, g_targetHeight - savedH));
+        double availPhysH = static_cast<double>(g_framePresentH) - chatRows * g_worldScaleY;
+        return std::max(1, RoundInt(availPhysH / g_uiScaleY));
+    }
+    return LogicalExtent(savedH, g_worldScaleY, g_uiScaleY);
+}
+
 class LayoutScope {
     void* global_ = nullptr;
     int savedW_ = 0;
@@ -747,7 +760,7 @@ public:
         savedW_ = W2::Field<int32_t>(global_, 0x3114);
         savedH_ = W2::Field<int32_t>(global_, 0x3118);
         W2::Field<int32_t>(global_, 0x3114) = LogicalExtent(savedW_, g_worldScaleX, g_uiScaleX);
-        W2::Field<int32_t>(global_, 0x3118) = LogicalExtent(savedH_, g_worldScaleY, g_uiScaleY);
+        W2::Field<int32_t>(global_, 0x3118) = UILogicalHeight(savedH_);
         _ReadWriteBarrier();
     }
     ~LayoutScope() {
@@ -991,8 +1004,12 @@ int __fastcall SplitZoom_FrameHook(void* game, void*) {
         return nativeRender(game);
     }
 
+    g_framePresentH = ph;
+    int wph = GetRenderer().GetWorldPresentHeight();
+    GetRenderer().SetWaterFillColor(W2::Field<int32_t>(g_frameGlobal, 0x3110));
+
     g_worldScaleX = static_cast<double>(pw) / static_cast<double>(g_targetWidth);
-    g_worldScaleY = static_cast<double>(ph) / static_cast<double>(g_targetHeight);
+    g_worldScaleY = (wph > 0) ? (static_cast<double>(wph) / static_cast<double>(g_targetHeight)) : g_worldScaleX;
     double baseScaleX = (g_baseWidth > 0) ? (static_cast<double>(pw) / static_cast<double>(g_baseWidth)) : 1.0;
     double baseScaleY = (g_baseHeight > 0) ? (static_cast<double>(ph) / static_cast<double>(g_baseHeight)) : 1.0;
     g_uiScaleX = (g_uiCurrentStep / 10.0) * baseScaleX;
@@ -1399,7 +1416,7 @@ void __fastcall Hook_DrawSprite(void* self, void*, int xFp, int yFp, int spriteI
                 int w = W2::Field<int32_t>(g_frameGlobal, 0x3114);
                 int h = W2::Field<int32_t>(g_frameGlobal, 0x3118);
                 xFp += (w / 2 - LogicalExtent(w, g_worldScaleX, g_uiScaleX) / 2) * 65536;
-                yFp += (h / 2 - LogicalExtent(h, g_worldScaleY, g_uiScaleY) / 2) * 65536;
+                yFp += (h / 2 - UILogicalHeight(h) / 2) * 65536;
             }
             UIModeGuard uiGuard(true, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));
             GetRenderer().DrawSprite(xFp, yFp, spriteIdAndFlags, frameFp);
@@ -1501,6 +1518,7 @@ int __fastcall Hook_GameApplyFade(void* game, void*) {
     int32_t fadeA = W2::Field<int32_t>(game, 0x5C84);
     void* gameGlobal = W2::Field<void*>(game, 0x5C9C);
     if (!gameGlobal) return 0;
+    GetRenderer().SetWaterFillColor(W2::Field<int32_t>(gameGlobal, 0x3110));
     int32_t fadeB = W2::Field<int32_t>(gameGlobal, 0x312C);
     int32_t flashWhite = W2::Field<int32_t>(gameGlobal, 0x3128);
 

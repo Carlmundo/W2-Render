@@ -32,6 +32,9 @@ public:
     // Window & resolution management
     void SetBaseAspectResolution(int width, int height) override;
     void SetLogicalResolution(int width, int height) override;
+    void SetWaterClamped(bool clamped) override { waterClamped_ = clamped; }
+    void SetWaterFillColor(int colorIdx) override { waterFillColorIdx_ = colorIdx; }
+    int GetWorldPresentHeight() const override;
     void OnWindowResized(int clientWidth, int clientHeight) override;
     void ToggleWindowedBorderless() override;
     DisplayMode GetActiveDisplayMode() const override { return activeMode_; }
@@ -124,6 +127,8 @@ private:
     void DestroyWorldFbo();
     void BeginWorldFbo();
     void FlushWorldFbo();
+    void EnsureWaterExtensionDrawn();
+    float ComputeUIFocusY() const;
 
     bool initialized_ = false;
     GLBackend backend_ = GLBackend::None;
@@ -193,6 +198,9 @@ private:
     bool worldFboFlushed_ = false;
     int worldTopClipLogical_ = 0;
     int worldTopClipPhys_ = 0;
+    bool waterClamped_ = false;
+    int waterFillColorIdx_ = -1;
+    bool waterExtensionDrawn_ = false;
     bool needsFrameClear_ = false;
     float worldSubX_ = 0.0f;
     float worldSubY_ = 0.0f;
