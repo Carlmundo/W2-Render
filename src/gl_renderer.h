@@ -217,6 +217,10 @@ private:
     int gradTexW_ = 0;
     int gradTexH_ = 0;
 
+    // Smooth underwater depth-fade texture (1x64 alpha ramp into water fill color)
+    GLuint waterFadeTex_ = 0;
+    uint32_t waterFadeCachedColor_ = 0;
+
     // Palette & fade state
     uint32_t basePalette_[256] = {};
     uint8_t paletteGroup_[256] = {};

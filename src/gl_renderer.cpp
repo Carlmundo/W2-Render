@@ -583,6 +583,8 @@ void GLRenderer::Shutdown() {
             }
         }
         if (gradTex_) { glDeleteTextures(1, &gradTex_); gradTex_ = 0; }
+        if (waterFadeTex_) { glDeleteTextures(1, &waterFadeTex_); waterFadeTex_ = 0; }
+        waterFadeCachedColor_ = 0;
         if (dynBmpTex_) { glDeleteTextures(1, &dynBmpTex_); dynBmpTex_ = 0; }
         DestroyWorldFbo();
         if (quadVbo_ && GL::DeleteBuffers) { GL::DeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
@@ -979,10 +981,56 @@ void GLRenderer::EnsureWaterExtensionDrawn() {
     int wph = GetWorldPresentHeight();
     if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
     waterExtensionDrawn_ = true;
+
+    wglMakeCurrent(hdc_, hglrc_);
+
+    // 1. Soft underwater depth-fade strip right above wph so sinking objects dissolve smoothly
+    int colorIdx = waterFillColorIdx_ & 0xFF;
+    uint32_t waterRgb = basePalette_[colorIdx] & 0x00FFFFFFu;
+    if (wph > worldTopClipPhys_ && renderW_ > 0) {
+        constexpr int kFadeTexH = 64;
+        if (!waterFadeTex_ || waterFadeCachedColor_ != waterRgb) {
+            uint32_t pixels[kFadeTexH];
+            for (int i = 0; i < kFadeTexH; ++i) {
+                float t = static_cast<float>(i) / static_cast<float>(kFadeTexH - 1);
+                float smooth = t * t * (3.0f - 2.0f * t);
+                uint32_t a = static_cast<uint32_t>(std::lround(smooth * 255.0f));
+                pixels[i] = (a << 24) | waterRgb;
+            }
+            if (!waterFadeTex_) glGenTextures(1, &waterFadeTex_);
+            glBindTexture(GL_TEXTURE_2D, waterFadeTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clampWrapMode_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clampWrapMode_);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, kFadeTexH, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            waterFadeCachedColor_ = waterRgb;
+        }
+        if (waterFadeTex_) {
+            double scaleX = static_cast<double>(presentW_) / static_cast<double>(renderW_);
+            int fadeH = std::max(1, static_cast<int>(std::lround(96.0 * scaleX)));
+            int fadeTop = std::max(worldTopClipPhys_, wph - fadeH);
+            if (fadeTop < wph) {
+                ApplyPhysicalScissor(0, fadeTop, presentW_, wph);
+                float v0 = 0.5f / static_cast<float>(kFadeTexH);
+                float v1 = (static_cast<float>(kFadeTexH) - 0.5f) / static_cast<float>(kFadeTexH);
+                DrawTexturedQuad(waterFadeTex_,
+                                 0.0f, static_cast<float>(fadeTop),
+                                 static_cast<float>(presentW_), static_cast<float>(wph),
+                                 0.5f, v0, 0.5f, v1,
+                                 paletteGroup_[colorIdx], 1.0f, false,
+                                 0, 1.0f, static_cast<float>(kFadeTexH),
+                                 true, true, 0.0f, 0.0f);
+            }
+        }
+    }
+
+    // 2. Solid water fill across the unused bottom band below wph
     int fillTop = std::max(wph, worldTopClipPhys_);
     if (fillTop >= presentH_) return;
 
-    wglMakeCurrent(hdc_, hglrc_);
     ApplyPhysicalScissor(0, fillTop, presentW_, presentH_);
     const float verts[12] = {
         0.0f, static_cast<float>(fillTop),
