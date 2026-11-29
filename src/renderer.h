@@ -43,6 +43,10 @@ public:
     virtual float GetUIScaleX() const = 0;
     virtual float GetUIScaleY() const = 0;
 
+    // Motion interpolation sub-pixel world offset (for World FBO/RT bicubic pass)
+    virtual void SetWorldSubpixelOffset(float dx, float dy) = 0;
+    virtual bool UsesWorldOffscreenTarget() const = 0;
+
     // Clip & focus state (mirrors DD_Display)
     virtual void SetFocus(int x, int y) = 0;
     virtual void SetClipRect(int x0, int y0, int x1, int y1) = 0;

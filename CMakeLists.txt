@@ -17,6 +17,7 @@ add_library(ddraw SHARED
     src/renderer.cpp
     src/gl_renderer.cpp
     src/d3d9_renderer.cpp
+    src/motion_interp.cpp
     src/hooks.cpp
 )
 

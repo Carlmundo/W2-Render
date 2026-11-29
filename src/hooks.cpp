@@ -1,6 +1,7 @@
 #include "hooks.h"
 #include "config.h"
 #include "renderer.h"
+#include "motion_interp.h"
 #include "w2_abi.h"
 #include <windowsx.h>
 #include <intrin.h>
@@ -849,11 +850,6 @@ bool ReserveSceneStorage(unsigned count) {
 
 void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* camera) {
     auto nativeRender = reinterpret_cast<NativeSceneMethod>(W2::ResolveVA(W2::VA_GAMESCENE_RENDER));
-    if (!g_frameActive || display != g_frameDisplay) {
-        nativeRender(scene, display, camera);
-        return;
-    }
-
     DWORD countOffset = 0, callsOffset = 0;
     if (!ReadSceneQueueLayout(countOffset, callsOffset)) {
         nativeRender(scene, display, camera);
@@ -863,6 +859,16 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
     volatile int& count = W2::Field<int>(scene, countOffset);
     void** calls = &W2::Field<void*>(scene, callsOffset);
     int savedCount = count;
+
+    if (!g_splitZoomInstalled || !g_frameActive || display != g_frameDisplay) {
+        if (GetConfig().motionInterpolation && savedCount > 0 && savedCount <= 65536) {
+            RenderInterpolatedWorldScene(scene, display, camera, calls, savedCount, nativeRender);
+        } else {
+            nativeRender(scene, display, camera);
+        }
+        return;
+    }
+
     if (savedCount < 0 || savedCount > 65536 || !ReserveSceneStorage(static_cast<unsigned>(savedCount))) {
         nativeRender(scene, display, camera);
         return;
@@ -892,11 +898,15 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
             savedCount, nWorld, nUI, g_worldScaleX, g_worldScaleY, g_uiScaleX, g_uiScaleY);
     }
 
-    // 1. Render all world commands in World coordinate space
+    // 1. Render all world commands in World coordinate space (with optional 50 Hz -> high-FPS interpolation)
     count = nWorld;
     GetRenderer().SetUIMode(false, 1.0f, 1.0f);
     _ReadWriteBarrier();
-    nativeRender(scene, display, camera);
+    if (GetConfig().motionInterpolation) {
+        RenderInterpolatedWorldScene(scene, display, camera, calls, nWorld, nativeRender);
+    } else {
+        nativeRender(scene, display, camera);
+    }
     _ReadWriteBarrier();
 
     // 2. Render all 2D HUD commands in independent UI coordinate space
@@ -1059,10 +1069,36 @@ SplitPatch g_splitPatches[] = {
 #undef SZ_CALL
 #undef SZ_SLOT
 
+bool g_interpSceneHookInstalled = false;
+uint8_t g_interpSceneSaved[5] = {};
+uint8_t g_interpSceneRepl[5] = {};
+
 bool InstallSplitZoomHooks() {
     if (g_splitZoomInstalled) return true;
     const Config& cfg = GetConfig();
-    if (!cfg.enableZoom || !cfg.separateUI) return false;
+    if (!cfg.enableZoom || !cfg.separateUI) {
+        // Still install the standalone scene hook if MotionInterpolation is enabled without SplitZoom
+        if (cfg.motionInterpolation && !g_interpSceneHookInstalled) {
+            uintptr_t base = W2::ExeBase();
+            const DWORD rva = 0x468F0;
+            const DWORD origRva = 0x0F330;
+            uint8_t expected[5] = {};
+            expected[0] = 0xE8;
+            uint32_t relOrig = static_cast<uint32_t>(origRva - rva - 5);
+            std::memcpy(expected + 1, &relOrig, 4);
+            if (std::memcmp(reinterpret_cast<const void*>(base + rva), expected, 5) == 0) {
+                std::memcpy(g_interpSceneSaved, expected, 5);
+                g_interpSceneRepl[0] = 0xE8;
+                uint32_t relHook = reinterpret_cast<uint32_t>(SplitZoom_SceneHook) - static_cast<uint32_t>(base + rva + 5);
+                std::memcpy(g_interpSceneRepl + 1, &relHook, 4);
+                if (W2::WriteMemory(reinterpret_cast<void*>(base + rva), g_interpSceneRepl, 5)) {
+                    g_interpSceneHookInstalled = true;
+                    Log("MotionInterpolation scene hook installed (standalone).");
+                }
+            }
+        }
+        return false;
+    }
 
     uintptr_t base = W2::ExeBase();
     // Verify every patch site matches expected Worms 2 v1.05 EN bytes before writing
@@ -1104,6 +1140,13 @@ bool InstallSplitZoomHooks() {
 }
 
 void RemoveSplitZoomHooks(bool processTerminating) {
+    if (g_interpSceneHookInstalled) {
+        uintptr_t base = W2::ExeBase();
+        if (std::memcmp(reinterpret_cast<const void*>(base + 0x468F0), g_interpSceneRepl, 5) == 0) {
+            W2::WriteMemory(reinterpret_cast<void*>(base + 0x468F0), g_interpSceneSaved, 5);
+        }
+        g_interpSceneHookInstalled = false;
+    }
     if (!g_splitZoomInstalled) return;
     uintptr_t base = W2::ExeBase();
     for (SplitPatch& p : g_splitPatches) {
@@ -1124,6 +1167,7 @@ void RemoveSplitZoomHooks(bool processTerminating) {
 // =========================================================================
 
 void* __fastcall Hook_DD_Display_Ctor(void* self, void*, HINSTANCE /*hInstance*/, HWND hWnd, int width, int height) {
+    ResetMotionInterpolator();
     g_ddDisplay = self;
 
     // Zero entire DD_Display struct (0x26A2C bytes) and install vtable
@@ -1230,6 +1274,7 @@ void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
     }
 
     while (ShowCursor(TRUE) < 0) {}
+    ResetMotionInterpolator();
     ResetFrameLimiter();
     GetRenderer().Shutdown();
     g_ddDisplay = nullptr;

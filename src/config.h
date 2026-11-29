@@ -44,6 +44,7 @@ struct Config {
 
     TextureFilter textureFilter = TextureFilter::Bicubic;
     bool smoothSkyGradient = true;
+    bool motionInterpolation = true;
 
     // Split Zoom ([Zooming] in render.ini + [Keys] in Keys.ini)
     bool enableZoom = true;

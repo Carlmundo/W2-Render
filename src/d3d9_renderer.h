@@ -42,6 +42,10 @@ public:
     float GetUIScaleX() const override { return uiScaleX_; }
     float GetUIScaleY() const override { return uiScaleY_; }
 
+    // Motion interpolation sub-pixel world offset
+    void SetWorldSubpixelOffset(float dx, float dy) override { worldSubX_ = dx; worldSubY_ = dy; }
+    bool UsesWorldOffscreenTarget() const override { return ShouldUseWorldRt(); }
+
     // Clip & focus state (mirrors DD_Display)
     void SetFocus(int x, int y) override;
     void SetClipRect(int x0, int y0, int x1, int y1) override;
@@ -181,6 +185,8 @@ private:
     int worldRtH_ = 0;
     bool worldRtActive_ = false;
     bool worldRtFlushed_ = false;
+    float worldSubX_ = 0.0f;
+    float worldSubY_ = 0.0f;
 
     // Reusable dynamic bitmap textures (SYSTEMMEM + DEFAULT)
     IDirect3DTexture9* dynBmpSysTex_ = nullptr;

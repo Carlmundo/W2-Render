@@ -1094,13 +1094,19 @@ void GLRenderer::FlushWorldFbo() {
 
     float pw = static_cast<float>(presentW_);
     float ph = static_cast<float>(presentH_);
+    float du = (worldFboW_ > 0) ? (worldSubX_ / static_cast<float>(worldFboW_)) : 0.0f;
+    float dv = (worldFboH_ > 0) ? (worldSubY_ / static_cast<float>(worldFboH_)) : 0.0f;
+    float u0 = du;
+    float u1 = 1.0f + du;
+    float v0 = 1.0f - dv;
+    float v1 = -dv;
     const float verts[24] = {
-        0.0f, 0.0f, 0.0f, 1.0f,
-        pw,   0.0f, 1.0f, 1.0f,
-        pw,   ph,   1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f,
-        pw,   ph,   1.0f, 0.0f,
-        0.0f, ph,   0.0f, 0.0f,
+        0.0f, 0.0f, u0, v0,
+        pw,   0.0f, u1, v0,
+        pw,   ph,   u1, v1,
+        0.0f, 0.0f, u0, v0,
+        pw,   ph,   u1, v1,
+        0.0f, ph,   u0, v1,
     };
 
     if (backend_ == GLBackend::GL33) {
@@ -1679,28 +1685,32 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
         return;
     }
 
-    int drawX = xFlip ? (fr.ox + (xFp >> 16) + focusX_ - fr.width)
-                      : ((xFp >> 16) + focusX_ - fr.ox);
-    int drawY = (yFp >> 16) + focusY_ - fr.oy;
+    float fx = std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
+    float fy = std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
+    float drawX = xFlip ? (static_cast<float>(fr.ox + focusX_ - fr.width) + fx)
+                        : (static_cast<float>(focusX_ - fr.ox) + fx);
+    float drawY = static_cast<float>(focusY_ - fr.oy) + fy;
+    float fw = static_cast<float>(fr.width);
+    float fh = static_cast<float>(fr.height);
 
     if (tileH) {
-        int x = drawX;
-        while (x < clipX0_) x += fr.width;
-        while (x > clipX0_) x -= fr.width;
-        while (x < clipX1_) {
+        float x = drawX;
+        float c0 = static_cast<float>(clipX0_);
+        float c1 = static_cast<float>(clipX1_);
+        while (x < c0) x += fw;
+        while (x > c0) x -= fw;
+        while (x < c1) {
             DrawTexturedQuad(fr.texture,
-                             static_cast<float>(x), static_cast<float>(drawY),
-                             static_cast<float>(x + fr.width), static_cast<float>(drawY + fr.height),
+                             x, drawY, x + fw, drawY + fh,
                              u0, 0.0f, u1, vMax,
                              spr.paletteGroup, 1.0f, false,
                              filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
                              false, false, cW, cH);
-            x += fr.width;
+            x += fw;
         }
     } else {
         DrawTexturedQuad(fr.texture,
-                         static_cast<float>(drawX), static_cast<float>(drawY),
-                         static_cast<float>(drawX + fr.width), static_cast<float>(drawY + fr.height),
+                         drawX, drawY, drawX + fw, drawY + fh,
                          u0, 0.0f, u1, vMax,
                          spr.paletteGroup, 1.0f, false,
                          filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
@@ -1795,12 +1805,12 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
         return;
     }
 
-    int drawX = (sx0 - sx1) / 2 + focusX_ + (xFp >> 16) + (cSx0 - sx0);
-    int drawY = (sy0 - sy1) / 2 + focusY_ + (yFp >> 16) + (cSy0 - sy0);
+    float drawX = static_cast<float>((sx0 - sx1) / 2 + focusX_ + (cSx0 - sx0)) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
+    float drawY = static_cast<float>((sy0 - sy1) / 2 + focusY_ + (cSy0 - sy0)) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
 
     DrawTexturedQuad(dynBmpTex_,
-                     static_cast<float>(drawX), static_cast<float>(drawY),
-                     static_cast<float>(drawX + cw), static_cast<float>(drawY + ch),
+                     drawX, drawY,
+                     drawX + static_cast<float>(cw), drawY + static_cast<float>(ch),
                      0.0f, 0.0f, u1, v1,
                      1, alpha, opaque,
                      filterMode, static_cast<float>(dynBmpTexW_), static_cast<float>(dynBmpTexH_),
@@ -1941,8 +1951,8 @@ void GLRenderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags)
     int h = std::min(height, slot.height);
     if (h <= 0) return;
 
-    int drawX = (xFp >> 16) + focusX_;
-    int drawY = (yFp >> 16) + focusY_;
+    float drawX = static_cast<float>(focusX_) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
+    float drawY = static_cast<float>(focusY_) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
     bool opaque = (landIdAndFlags & 0x400000) != 0;
     float u1 = static_cast<float>(slot.width) / static_cast<float>(slot.texWidth);
     float v1 = static_cast<float>(h) / static_cast<float>(slot.texHeight);
@@ -1950,8 +1960,8 @@ void GLRenderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags)
     int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     DrawTexturedQuad(slot.tex,
-                     static_cast<float>(drawX), static_cast<float>(drawY),
-                     static_cast<float>(drawX + slot.width), static_cast<float>(drawY + h),
+                     drawX, drawY,
+                     drawX + static_cast<float>(slot.width), drawY + static_cast<float>(h),
                      0.0f, 0.0f, u1, v1,
                      3, 1.0f, opaque,
                      filterMode, static_cast<float>(slot.texWidth), static_cast<float>(slot.texHeight),
