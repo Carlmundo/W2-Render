@@ -491,6 +491,8 @@ bool D3D9Renderer::ResetDevice() {
     deviceLost_ = false;
     worldRtActive_ = false;
     worldRtFlushed_ = false;
+    worldTopClipLogical_ = 0;
+    worldTopClipPhys_ = 0;
     needsFrameClear_ = true;
     return true;
 }
@@ -638,8 +640,13 @@ void D3D9Renderer::FlushWorldRt() {
     if (!device_ || !backbufferSurf_) return;
     device_->SetRenderTarget(0, backbufferSurf_);
     if (!worldRtTex_ || presentW_ <= 0 || presentH_ <= 0) return;
+    if (worldTopClipPhys_ >= presentH_) return;
 
-    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    if (worldTopClipPhys_ > 0) {
+        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, presentH_);
+    } else {
+        device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    }
     D3DVIEWPORT9 vp = {
         static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
         static_cast<DWORD>(presentW_), static_cast<DWORD>(presentH_),
@@ -692,6 +699,8 @@ void D3D9Renderer::ClearBackbuffer() {
     device_->SetRenderTarget(0, backbufferSurf_);
     worldRtActive_ = false;
     worldRtFlushed_ = false;
+    worldTopClipLogical_ = 0;
+    worldTopClipPhys_ = 0;
     needsFrameClear_ = false;
     device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
     D3DVIEWPORT9 vp = { 0, 0, static_cast<DWORD>(clientW_), static_cast<DWORD>(clientH_), 0.0f, 1.0f };
@@ -755,11 +764,15 @@ void D3D9Renderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
 void D3D9Renderer::ApplyScissor() {
     if (!device_) return;
     if (worldRtActive_) {
+        // When a chat bar is active, let world draws populate rows above the chat seam inside the offscreen RT
+        // so 5-tap bicubic filtering and sub-pixel interpolation sample real world pixels instead of black.
+        // FlushWorldRt hard-scissors the final blit at worldTopClipPhys_.
+        int top = (worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_;
         RECT r;
         r.left   = std::clamp(clipX0_, 0, worldRtW_);
-        r.top    = std::clamp(clipY0_, 0, worldRtH_);
+        r.top    = std::clamp(top, 0, worldRtH_);
         r.right  = std::clamp(std::max(clipX0_, clipX1_), 0, worldRtW_);
-        r.bottom = std::clamp(std::max(clipY0_, clipY1_), 0, worldRtH_);
+        r.bottom = std::clamp(std::max(top, clipY1_), 0, worldRtH_);
         device_->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
         device_->SetScissorRect(&r);
         return;
@@ -773,6 +786,9 @@ void D3D9Renderer::ApplyScissor() {
     int px1 = static_cast<int>(std::ceil(clipX1_ * sx));
     int py0 = static_cast<int>(std::floor(clipY0_ * sy));
     int py1 = static_cast<int>(std::ceil(clipY1_ * sy));
+    if (worldTopClipPhys_ > 0 && clipY0_ > 0 && clipY0_ == worldTopClipLogical_) {
+        py0 = std::max(py0, worldTopClipPhys_);
+    }
     ApplyPhysicalScissor(px0, py0, px1, py1);
 }
 
@@ -1548,6 +1564,9 @@ void D3D9Renderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float
     int cBot   = static_cast<int>(std::lround(clipY1_ * sy));
     if (cRight <= cLeft || cBot <= cTop) return;
 
+    worldTopClipLogical_ = std::max(worldTopClipLogical_, clipY1_);
+    worldTopClipPhys_ = std::max(worldTopClipPhys_, cBot);
+
     int textW = std::clamp(chatTextWidth, 0, bw);
     int playersW = bw - textW;
     float scaledH = static_cast<float>(bh) * uiScaleY;
@@ -1834,6 +1853,8 @@ void D3D9Renderer::Flip() {
 
     worldRtActive_ = false;
     worldRtFlushed_ = false;
+    worldTopClipLogical_ = 0;
+    worldTopClipPhys_ = 0;
     needsFrameClear_ = true;
 }
 

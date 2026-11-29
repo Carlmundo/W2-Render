@@ -144,6 +144,7 @@ int g_pendingWorldH = 0;
 int g_pendingUIStep = 0;
 
 W2::BitmapImage* volatile g_chatBitmap = nullptr;
+void* volatile g_chatDisplay = nullptr;
 int g_chatTextWidth = 0;
 
 MouseRemainder g_mouseRemainder;
@@ -772,22 +773,28 @@ int __fastcall SplitZoom_LayoutHook(void* self, void*) {
 
 int __fastcall SplitZoom_ChatHook(void* game, void*) {
     auto fn = reinterpret_cast<NativeVoidMethod>(W2::ExeBase() + 0x46360);
-    if (!g_frameActive || W2::Field<void*>(game, 0x5C9C) != g_frameGlobal) {
+    void* gameGlobal = W2::Field<void*>(game, 0x5C9C);
+    if (!gameGlobal) {
+        return fn(game);
+    }
+    if (g_splitZoomInstalled && (!g_frameActive || gameGlobal != g_frameGlobal)) {
         return fn(game);
     }
     auto* bitmap = W2::Field<W2::BitmapImage*>(game, 0x10);
     if (!bitmap || bitmap->bitDepth != 8) {
         return fn(game);
     }
-    int savedW = W2::Field<int32_t>(g_frameGlobal, 0x3114);
-    W2::Field<int32_t>(g_frameGlobal, 0x3114) = bitmap->width;
+    int savedW = W2::Field<int32_t>(gameGlobal, 0x3114);
+    W2::Field<int32_t>(gameGlobal, 0x3114) = bitmap->width;
     g_chatTextWidth = W2::Field<int32_t>(game, 0x168);
     g_chatBitmap = bitmap;
+    g_chatDisplay = W2::Field<void*>(gameGlobal, 0x4);
     _ReadWriteBarrier();
     int result = fn(game);
     _ReadWriteBarrier();
     g_chatBitmap = nullptr;
-    W2::Field<int32_t>(g_frameGlobal, 0x3114) = savedW;
+    g_chatDisplay = nullptr;
+    W2::Field<int32_t>(gameGlobal, 0x3114) = savedW;
     return result;
 }
 
@@ -1073,13 +1080,35 @@ bool g_interpSceneHookInstalled = false;
 uint8_t g_interpSceneSaved[5] = {};
 uint8_t g_interpSceneRepl[5] = {};
 
+bool g_standaloneChatHookInstalled = false;
+uint8_t g_standaloneChatSaved[5] = {};
+uint8_t g_standaloneChatRepl[5] = {};
+
 bool InstallSplitZoomHooks() {
     if (g_splitZoomInstalled) return true;
     const Config& cfg = GetConfig();
     if (!cfg.enableZoom || !cfg.separateUI) {
+        uintptr_t base = W2::ExeBase();
+        // Install standalone chat hook when zooming without SplitZoom so chat stays anchored onscreen
+        if (cfg.enableZoom && !g_standaloneChatHookInstalled) {
+            const DWORD rva = 0x466C6;
+            const DWORD origRva = 0x46360;
+            uint8_t expected[5] = {};
+            expected[0] = 0xE8;
+            uint32_t relOrig = static_cast<uint32_t>(origRva - rva - 5);
+            std::memcpy(expected + 1, &relOrig, 4);
+            if (std::memcmp(reinterpret_cast<const void*>(base + rva), expected, 5) == 0) {
+                std::memcpy(g_standaloneChatSaved, expected, 5);
+                g_standaloneChatRepl[0] = 0xE8;
+                uint32_t relHook = reinterpret_cast<uint32_t>(SplitZoom_ChatHook) - static_cast<uint32_t>(base + rva + 5);
+                std::memcpy(g_standaloneChatRepl + 1, &relHook, 4);
+                if (W2::WriteMemory(reinterpret_cast<void*>(base + rva), g_standaloneChatRepl, 5)) {
+                    g_standaloneChatHookInstalled = true;
+                }
+            }
+        }
         // Still install the standalone scene hook if MotionInterpolation is enabled without SplitZoom
         if (cfg.motionInterpolation && !g_interpSceneHookInstalled) {
-            uintptr_t base = W2::ExeBase();
             const DWORD rva = 0x468F0;
             const DWORD origRva = 0x0F330;
             uint8_t expected[5] = {};
@@ -1140,6 +1169,13 @@ bool InstallSplitZoomHooks() {
 }
 
 void RemoveSplitZoomHooks(bool processTerminating) {
+    if (g_standaloneChatHookInstalled) {
+        uintptr_t base = W2::ExeBase();
+        if (std::memcmp(reinterpret_cast<const void*>(base + 0x466C6), g_standaloneChatRepl, 5) == 0) {
+            W2::WriteMemory(reinterpret_cast<void*>(base + 0x466C6), g_standaloneChatSaved, 5);
+        }
+        g_standaloneChatHookInstalled = false;
+    }
     if (g_interpSceneHookInstalled) {
         uintptr_t base = W2::ExeBase();
         if (std::memcmp(reinterpret_cast<const void*>(base + 0x468F0), g_interpSceneRepl, 5) == 0) {
@@ -1411,13 +1447,24 @@ void __fastcall Hook_DrawSprite(void* self, void*, int xFp, int yFp, int spriteI
 
 int __fastcall Hook_DrawBitmap(void* self, void*, int xFp, int yFp, W2::BitmapImage* img,
                                int sx0, int sy0, int sx1, int sy1, int flags) {
-    if (g_splitZoomInstalled && g_frameActive && self == g_frameDisplay) {
-        if (img && img == g_chatBitmap) {
-            GetRenderer().DrawChatBitmap(img, g_chatTextWidth,
-                                                  static_cast<float>(g_uiScaleX),
-                                                  static_cast<float>(g_uiScaleY));
-            return 1;
+    if (img && img == g_chatBitmap && self == g_chatDisplay) {
+        float sx = 1.0f;
+        float sy = 1.0f;
+        if (g_splitZoomInstalled && g_frameActive) {
+            sx = static_cast<float>(g_uiScaleX);
+            sy = static_cast<float>(g_uiScaleY);
+        } else {
+            int px = 0, py = 0, pw = 0, ph = 0;
+            GetRenderer().GetPresentRect(px, py, pw, ph);
+            if (pw > 0 && ph > 0 && g_targetWidth > 0 && g_targetHeight > 0) {
+                sx = static_cast<float>(pw) / static_cast<float>(g_targetWidth);
+                sy = static_cast<float>(ph) / static_cast<float>(g_targetHeight);
+            }
         }
+        GetRenderer().DrawChatBitmap(img, g_chatTextWidth, sx, sy);
+        return 1;
+    }
+    if (g_splitZoomInstalled && g_frameActive && self == g_frameDisplay) {
         uintptr_t callerRva = reinterpret_cast<uintptr_t>(_ReturnAddress()) - W2::ExeBase();
         if (g_directUIDepth > 0 || callerRva == 0x46A42) {
             UIModeGuard uiGuard(true, static_cast<float>(g_uiScaleX), static_cast<float>(g_uiScaleY));

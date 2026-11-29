@@ -1074,8 +1074,13 @@ void GLRenderer::FlushWorldFbo() {
 
     GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (!worldTex_ || presentW_ <= 0 || presentH_ <= 0) return;
+    if (worldTopClipPhys_ >= presentH_) return;
 
-    glDisable(GL_SCISSOR_TEST);
+    if (worldTopClipPhys_ > 0) {
+        ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, presentH_);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
     glViewport(presentX_, presentY_, presentW_, presentH_);
 
     GL::UseProgram(texProg_);
@@ -1137,6 +1142,8 @@ void GLRenderer::ClearBackbuffer() {
     }
     worldFboActive_ = false;
     worldFboFlushed_ = false;
+    worldTopClipLogical_ = 0;
+    worldTopClipPhys_ = 0;
     needsFrameClear_ = false;
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, clientW_, clientH_);
@@ -1178,10 +1185,14 @@ void GLRenderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
 
 void GLRenderer::ApplyScissor() {
     if (worldFboActive_) {
+        // When a chat bar is active, let world draws populate rows above the chat seam inside the offscreen FBO
+        // so 5-tap bicubic filtering and sub-pixel interpolation sample real world pixels instead of black.
+        // FlushWorldFbo hard-scissors the final blit at worldTopClipPhys_.
+        int top = (worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_;
         int glX = std::clamp(clipX0_, 0, worldFboW_);
         int glX1 = std::clamp(clipX1_, 0, worldFboW_);
-        int glY0 = std::clamp(clipY0_, 0, worldFboH_);
-        int glY1 = std::clamp(clipY1_, 0, worldFboH_);
+        int glY0 = std::clamp(top, 0, worldFboH_);
+        int glY1 = std::clamp(std::max(top, clipY1_), 0, worldFboH_);
         glEnable(GL_SCISSOR_TEST);
         glScissor(glX, worldFboH_ - glY1, std::max(0, glX1 - glX), std::max(0, glY1 - glY0));
         return;
@@ -1195,6 +1206,9 @@ void GLRenderer::ApplyScissor() {
     int px1 = static_cast<int>(std::ceil(clipX1_ * sx));
     int py0 = static_cast<int>(std::floor(clipY0_ * sy));
     int py1 = static_cast<int>(std::ceil(clipY1_ * sy));
+    if (worldTopClipPhys_ > 0 && clipY0_ > 0 && clipY0_ == worldTopClipLogical_) {
+        py0 = std::max(py0, worldTopClipPhys_);
+    }
 
     ApplyPhysicalScissor(px0, py0, px1, py1);
 }
@@ -1865,6 +1879,9 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float u
     int cBot   = static_cast<int>(std::lround(clipY1_ * sy));
     if (cRight <= cLeft || cBot <= cTop) return;
 
+    worldTopClipLogical_ = std::max(worldTopClipLogical_, clipY1_);
+    worldTopClipPhys_ = std::max(worldTopClipPhys_, cBot);
+
     int textW = std::clamp(chatTextWidth, 0, bw);
     int playersW = bw - textW;
     float scaledH = static_cast<float>(bh) * uiScaleY;
@@ -2150,6 +2167,8 @@ void GLRenderer::Flip() {
     SwapBuffers(hdc_);
     worldFboActive_ = false;
     worldFboFlushed_ = false;
+    worldTopClipLogical_ = 0;
+    worldTopClipPhys_ = 0;
     needsFrameClear_ = true;
 }
 

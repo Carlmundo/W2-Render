@@ -191,6 +191,8 @@ private:
     int worldFboH_ = 0;
     bool worldFboActive_ = false;
     bool worldFboFlushed_ = false;
+    int worldTopClipLogical_ = 0;
+    int worldTopClipPhys_ = 0;
     bool needsFrameClear_ = false;
     float worldSubX_ = 0.0f;
     float worldSubY_ = 0.0f;

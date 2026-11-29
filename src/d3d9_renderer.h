@@ -185,6 +185,8 @@ private:
     int worldRtH_ = 0;
     bool worldRtActive_ = false;
     bool worldRtFlushed_ = false;
+    int worldTopClipLogical_ = 0;
+    int worldTopClipPhys_ = 0;
     float worldSubX_ = 0.0f;
     float worldSubY_ = 0.0f;
 
