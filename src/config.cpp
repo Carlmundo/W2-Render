@@ -53,6 +53,8 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "CenterWindow = 1\r\n\r\n"
         "; VSync\r\n"
         "VSync = 1\r\n\r\n"
+        "; Frame rate limit (0 = unlimited)\r\n"
+        "LimitFPS = 0\r\n\r\n"
         "; Allow Alt+Enter to toggle between windowed and borderless fullscreen\r\n"
         "AltEnter = 1\r\n\r\n"
         "[Quality]\r\n"
@@ -148,6 +150,8 @@ void LoadConfig(HMODULE hModule) {
     g_config.windowHeight = GetPrivateProfileIntA("Display", "WindowHeight", 0, ini);
     g_config.centerWindow = GetPrivateProfileIntA("Display", "CenterWindow", 1, ini) != 0;
     g_config.vsync = GetPrivateProfileIntA("Display", "VSync", 1, ini) != 0;
+    g_config.limitFps = GetPrivateProfileIntA("Display", "LimitFPS", 0, ini);
+    if (g_config.limitFps < 0) g_config.limitFps = 0;
     g_config.altEnterToggle = GetPrivateProfileIntA("Display", "AltEnter", 1, ini) != 0;
 
     GetPrivateProfileStringA("Quality", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
@@ -199,11 +203,11 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d Filter=%s Zoom=%d SplitZoom=%d",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d LimitFPS=%d Filter=%s Zoom=%d SplitZoom=%d",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
         g_config.windowWidth, g_config.windowHeight,
-        g_config.vsync ? 1 : 0, filt.c_str(),
+        g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
         g_config.enableZoom ? 1 : 0, g_config.separateUI ? 1 : 0);
     Log("Zoom keys (Keys.ini=%s): ZoomIn=0x%02X ZoomOut=0x%02X ZoomReset=0x%02X NumpadPlus=0x%02X NumpadMinus=0x%02X",
         FileExists(g_config.keysIniPath) ? "found" : "defaults",

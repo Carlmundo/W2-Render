@@ -39,6 +39,7 @@ struct Config {
     int windowHeight = 0;   // 0 = match render height
     bool centerWindow = true;
     bool vsync = true;
+    int limitFps = 0;       // 0 = unlimited
     bool altEnterToggle = true;
 
     TextureFilter textureFilter = TextureFilter::Bicubic;

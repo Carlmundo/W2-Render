@@ -83,5 +83,7 @@ public:
 
 IRenderer& GetRenderer();
 bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight);
+void WaitForFrameLimit();
+void ResetFrameLimiter();
 
 } // namespace W2Render

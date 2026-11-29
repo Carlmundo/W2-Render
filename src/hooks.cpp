@@ -1230,6 +1230,7 @@ void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
     }
 
     while (ShowCursor(TRUE) < 0) {}
+    ResetFrameLimiter();
     GetRenderer().Shutdown();
     g_ddDisplay = nullptr;
 }
@@ -1422,6 +1423,7 @@ int __fastcall Hook_SetPaletteEntry(void*, void*, int index, char r, char g, cha
 
 void __fastcall Hook_Flip(void*, void*) {
     GetRenderer().Flip();
+    WaitForFrameLimit();
 }
 
 int __fastcall Hook_DrawFocus(void* self, void*, int xFp, int yFp) {
