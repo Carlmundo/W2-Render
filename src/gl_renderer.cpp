@@ -1930,7 +1930,7 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
                      false, false, static_cast<float>(cw), static_cast<float>(ch));
 }
 
-void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) {
+void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int chatLineHeight, float uiScaleX, float uiScaleY) {
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
     EnsureFrameStarted();
     if (worldFboActive_) FlushWorldFbo();
@@ -2050,7 +2050,8 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float u
     drawBorderRect(static_cast<float>(cRight) - uiScaleX, topY, static_cast<float>(cRight), static_cast<float>(cBot));
     if (textClipRight > cLeft) {
         ApplyPhysicalScissor(cLeft, cTop, textClipRight, cBot);
-        float divY = static_cast<float>(cBot) - 15.0f * uiScaleY;
+        float divOffset = static_cast<float>(std::max(1, chatLineHeight) + 3);
+        float divY = static_cast<float>(cBot) - divOffset * uiScaleY;
         drawBorderRect(static_cast<float>(cLeft), divY, static_cast<float>(textClipRight), divY + uiScaleY);
     }
 }

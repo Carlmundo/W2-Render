@@ -76,7 +76,7 @@ public:
     // Drawing primitives (called from hooked DD_Display methods)
     virtual void DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) = 0;
     virtual void DrawBitmap(int xFp, int yFp, W2::BitmapImage* img, int sx0, int sy0, int sx1, int sy1, int flags) = 0;
-    virtual void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) = 0;
+    virtual void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int chatLineHeight, float uiScaleX, float uiScaleY) = 0;
     virtual void DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags) = 0;
     virtual void DrawGradient(int y, W2::BitmapImage* gradImg) = 0;
     virtual void DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) = 0;

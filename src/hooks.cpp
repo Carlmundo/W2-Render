@@ -785,6 +785,400 @@ int __fastcall SplitZoom_LayoutHook(void* self, void*) {
     return result;
 }
 
+// =========================================================================
+// Chat Font & Layout Helpers
+// =========================================================================
+
+bool g_chatFontHooksInstalled = false;
+
+int GetChatLineHeight() {
+    switch (GetConfig().chatFont) {
+        case ChatFont::Medium:
+            return 16;
+        case ChatFont::Large:
+            return 24;
+        case ChatFont::Small:
+        case ChatFont::Default:
+        default:
+            return 12;
+    }
+}
+
+int GetActiveChatLineHeight() {
+    return g_chatFontHooksInstalled ? GetChatLineHeight() : 12;
+}
+
+int GetChatInputFontId() {
+    switch (GetConfig().chatFont) {
+        case ChatFont::Small:   return 7;  // smlwht1.fnt (12px)
+        case ChatFont::Medium:  return 15; // stdwht1.fnt (16px)
+        case ChatFont::Large:   return 23; // medwht1.fnt (24px)
+        case ChatFont::Default:
+        default:                return 8;  // smlwht2.fnt (12px)
+    }
+}
+
+int MapChatFontId(int origFontId) {
+    const ChatFont cf = GetConfig().chatFont;
+    if (cf == ChatFont::Default) {
+        return origFontId;
+    }
+    if (origFontId == 7 || origFontId == 8) {
+        return GetChatInputFontId();
+    }
+    // Scale colored chat fonts (1=red, 2=blue, 3=green, 4=yellow, 5=purple, 6=cyan)
+    // to match the selected font family height.
+    if (origFontId >= 1 && origFontId <= 6) {
+        switch (cf) {
+            case ChatFont::Medium: return origFontId + 8;  // 9..14 (std*1)
+            case ChatFont::Large:  return origFontId + 16; // 17..22 (med*1)
+            case ChatFont::Small:
+            default:               return origFontId;      // 1..6 (sml*1)
+        }
+    }
+    return origFontId;
+}
+
+void EnsureChatPlayerColumns(void* game) {
+    if (!game) return;
+    int lineH = GetChatLineHeight();
+    if (lineH <= 12) return;
+    auto* chatBmp = W2::Field<W2::BitmapImage*>(game, 0x10);
+    if (!chatBmp || chatBmp->width <= 0) return;
+    int numCols = W2::Field<int32_t>(game, 0x170);
+    if (numCols <= 0) return;
+
+    int desiredColW = (lineH >= 24) ? 224 : 168;
+    int maxColW = std::max(120, (chatBmp->width / 2) / numCols);
+    int targetColW = std::min(desiredColW, maxColW);
+    if (W2::Field<int32_t>(game, 0x16C) != targetColW) {
+        W2::Field<int32_t>(game, 0x16C) = targetColW;
+        W2::Field<int32_t>(game, 0x168) = std::max(64, chatBmp->width - numCols * targetColW);
+    }
+}
+
+using BmpSetClipFn   = void (__thiscall*)(W2::BitmapImage*, int, int, int, int);
+using BmpDrawHLineFn = int  (__thiscall*)(W2::BitmapImage*, int, int, int, int);
+using BmpDrawVLineFn = int  (__thiscall*)(W2::BitmapImage*, int, int, int, int);
+using BmpFillRectFn  = int  (__thiscall*)(W2::BitmapImage*, int, int, int, int, int);
+using BmpBlitFn      = int  (__thiscall*)(W2::BitmapImage*, int, int, int, int, W2::BitmapImage*, int, int, int);
+using DisplayFontFn  = int  (__thiscall*)(void*, int, W2::BitmapImage*, int, int, const char*, int*, int*);
+using DisplayBmpFn   = int  (__thiscall*)(void*, int, int, W2::BitmapImage*, int, int, int, int, int);
+
+inline void BmpSetClip(W2::BitmapImage* bmp, int x0, int y0, int x1, int y1) {
+    auto** vt = reinterpret_cast<void**>(bmp->vtable);
+    reinterpret_cast<BmpSetClipFn>(vt[0x08 / 4])(bmp, x0, y0, x1, y1);
+}
+
+inline void BmpDrawHLine(W2::BitmapImage* bmp, int x0, int x1, int y, int color) {
+    auto** vt = reinterpret_cast<void**>(bmp->vtable);
+    reinterpret_cast<BmpDrawHLineFn>(vt[0x24 / 4])(bmp, x0, x1, y, color);
+}
+
+inline void BmpDrawVLine(W2::BitmapImage* bmp, int x, int y0, int y1, int color) {
+    auto** vt = reinterpret_cast<void**>(bmp->vtable);
+    reinterpret_cast<BmpDrawVLineFn>(vt[0x28 / 4])(bmp, x, y0, y1, color);
+}
+
+inline void BmpFillRect(W2::BitmapImage* bmp, int x0, int y0, int x1, int y1, int color) {
+    auto** vt = reinterpret_cast<void**>(bmp->vtable);
+    reinterpret_cast<BmpFillRectFn>(vt[0x2C / 4])(bmp, x0, y0, x1, y1, color);
+}
+
+inline void BmpBlit(W2::BitmapImage* dst, int dstX, int dstY, int w, int h,
+                    W2::BitmapImage* src, int srcX, int srcY, int flags) {
+    auto** vt = reinterpret_cast<void**>(dst->vtable);
+    reinterpret_cast<BmpBlitFn>(vt[0x3C / 4])(dst, dstX, dstY, w, h, src, srcX, srcY, flags);
+}
+
+inline void DisplayRenderFont(void* display, int fontId, W2::BitmapImage* dst,
+                              int x, int y, const char* text, int* outW, int* outH) {
+    auto** vt = *reinterpret_cast<void***>(display);
+    reinterpret_cast<DisplayFontFn>(vt[0x38 / 4])(display, fontId, dst, x, y, text, outW, outH);
+}
+
+inline void DisplayDrawBitmap(void* display, int xFp, int yFp, W2::BitmapImage* bmp,
+                              int sx0, int sy0, int sx1, int sy1, int flags) {
+    auto** vt = *reinterpret_cast<void***>(display);
+    reinterpret_cast<DisplayBmpFn>(vt[0x6C / 4])(display, xFp, yFp, bmp, sx0, sy0, sx1, sy1, flags);
+}
+
+void* __fastcall Hook_ChatBitmapCtor(void* bmp, void*, int width, int height, int bitDepth) {
+    using BmpCtorFn = void* (__thiscall*)(void*, int, int, int);
+    auto orig = reinterpret_cast<BmpCtorFn>(W2::ResolveVA(W2::VA_BITMAP_CTOR));
+    int numLines = (height > 16) ? ((height - 16) / 12) : 5;
+    int newHeight = (numLines + 1) * GetChatLineHeight() + 4;
+    return orig(bmp, width, newHeight, bitDepth);
+}
+
+void* __fastcall Hook_ChatEditBoxCtor(void* editBox, void*, void* display, int fontId,
+                                      int width, int height, int maxChars, int cursorColor) {
+    using EditBoxCtorFn = void* (__thiscall*)(void*, void*, int, int, int, int, int);
+    auto orig = reinterpret_cast<EditBoxCtorFn>(W2::ResolveVA(W2::VA_EDITBOX_CTOR));
+    (void)fontId;
+    (void)height;
+    return orig(editBox, display, GetChatInputFontId(), width, GetChatLineHeight(), maxChars, cursorColor);
+}
+
+void __fastcall Hook_GameAddChatLine(void* game, void*, int fontId, const char* text, int noLog) {
+    if (!game) return;
+    char* chatBuf = W2::PtrAt<char>(W2::VA_CHAT_LINE_BUF);
+    if (text) {
+        std::strncpy(chatBuf, text, 2047);
+        chatBuf[2047] = '\0';
+    } else {
+        chatBuf[0] = '\0';
+    }
+
+    void* global = W2::Field<void*>(game, 0x5C9C);
+    if (!noLog && global && W2::Field<uint8_t>(global, 0x9DBA) != 0) {
+        using ChatLogWriteFn = void (__thiscall*)(void*, const char*);
+        auto logFn = reinterpret_cast<ChatLogWriteFn>(W2::ResolveVA(W2::VA_CHAT_LOG_WRITE));
+        logFn(static_cast<uint8_t*>(game) + 0x5C94, chatBuf);
+    }
+
+    auto* chatBmp = W2::Field<W2::BitmapImage*>(game, 0x10);
+    if (!chatBmp || !global) return;
+    void* display = W2::Field<void*>(global, 0x04);
+    if (!display) return;
+
+    EnsureChatPlayerColumns(game);
+
+    int numLines = std::max(1, W2::Field<int32_t>(game, 0x12C));
+    int chatTextW = W2::Field<int32_t>(game, 0x168);
+    if (chatTextW <= 0 || chatTextW > chatBmp->width) {
+        chatTextW = chatBmp->width;
+    }
+
+    int lineH = GetChatLineHeight();
+    int histH = numLines * lineH;
+    int lastRowY = 1 + (numLines - 1) * lineH;
+    int scrollH = (numLines > 1) ? ((numLines - 1) * lineH) : 0;
+
+    if (scrollH > 0 && chatTextW > 2) {
+        BmpBlit(chatBmp, 1, 1, chatTextW - 2, scrollH, chatBmp, 1, 1 + lineH, 0);
+    }
+    if (chatTextW > 2) {
+        BmpFillRect(chatBmp, 1, lastRowY, chatTextW - 1, histH + 1, 0);
+    }
+    BmpSetClip(chatBmp, 2, lastRowY, chatTextW, lastRowY + lineH);
+
+    int outW = 0, outH = 0;
+    DisplayRenderFont(display, MapChatFontId(fontId), chatBmp, 2, lastRowY, chatBuf, &outW, &outH);
+
+    BmpSetClip(chatBmp, 0, 0, chatBmp->width, chatBmp->height);
+}
+
+void __fastcall Hook_GameDrawPlayerList(void* game, void*) {
+    if (!game) return;
+    void* global = W2::Field<void*>(game, 0x5C9C);
+    auto* chatBmp = W2::Field<W2::BitmapImage*>(game, 0x10);
+    if (!global || !chatBmp) return;
+    void* net = W2::Field<void*>(global, 0x18);
+    void* display = W2::Field<void*>(global, 0x04);
+    if (!net || !display) return;
+
+    EnsureChatPlayerColumns(game);
+
+    auto** netVt = *reinterpret_cast<void***>(net);
+    using NetCountFn   = int (__thiscall*)(void*);
+    using NetFlagFn    = int (__thiscall*)(void*, int);
+    using NetNameFn    = const char* (__thiscall*)(void*, int);
+    auto netGetCount   = reinterpret_cast<NetCountFn>(netVt[0x08 / 4]);
+    auto netIsSpecial  = reinterpret_cast<NetFlagFn>(netVt[0x0C / 4]);
+    auto netIsConn     = reinterpret_cast<NetFlagFn>(netVt[0x10 / 4]);
+    auto netGetName    = reinterpret_cast<NetNameFn>(netVt[0x38 / 4]);
+
+    int numPlayers = netGetCount(net);
+    int numLines   = std::max(1, W2::Field<int32_t>(game, 0x12C));
+    int lineH      = GetChatLineHeight();
+    int chatTextW  = W2::Field<int32_t>(game, 0x168);
+    int colW       = W2::Field<int32_t>(game, 0x16C);
+    int numCols    = W2::Field<int32_t>(game, 0x170);
+    int borderCol  = W2::Field<int32_t>(global, 0x310C);
+    int bw         = chatBmp->width;
+    int bh         = chatBmp->height;
+
+    int clearBottom = std::min(bh - 1, (numLines + 1) * lineH + 2);
+    if (chatTextW + 1 < bw - 1) {
+        BmpFillRect(chatBmp, chatTextW + 1, 1, bw - 1, clearBottom, 0);
+    }
+
+    int selfId = static_cast<int>(W2::Field<int8_t>(global, 0x9D44));
+    int baseNameOffset = (lineH >= 24) ? 52 : ((lineH >= 16) ? 36 : 24);
+    int displayIdx = 0;
+
+    for (int i = 0; i < numPlayers; ++i) {
+        if (i == selfId) continue;
+
+        int rowsPerCol = numLines + 1;
+        int col = displayIdx / rowsPerCol;
+        int row = displayIdx % rowsPerCol;
+        ++displayIdx;
+
+        int cellX = chatTextW + col * colW;
+        int cellY = row * lineH + 1;
+        BmpSetClip(chatBmp, cellX, cellY, cellX + colW, cellY + lineH);
+
+        int origFont = 8;
+        if (netIsSpecial(net, i) != 0) {
+            origFont = 2;
+        } else if (netIsConn(net, i) != 0) {
+            uint16_t timeoutSec = W2::Field<uint16_t>(global, 0x9B88);
+            int threshold = (static_cast<int>(timeoutSec) * 5 - 50) * 10;
+            int lag = W2::Field<int32_t>(game, 0xF8 + static_cast<size_t>(i) * 4);
+            origFont = (threshold >= lag) ? 1 : 7;
+        }
+
+        const bool connected = (netIsConn(net, i) != 0);
+        int fkeyW = 0, fkeyH = 0;
+        if (connected) {
+            char fkeyBuf[16] = {};
+            std::snprintf(fkeyBuf, sizeof(fkeyBuf), "F%d:", displayIdx);
+            int chatEnabled = W2::Field<int32_t>(game, 0x134 + static_cast<size_t>(i) * 4);
+            int fkeyOrigFont = (chatEnabled >= 1) ? 7 : 8;
+            DisplayRenderFont(display, MapChatFontId(fkeyOrigFont), chatBmp,
+                              cellX + 2, cellY, fkeyBuf, &fkeyW, &fkeyH);
+        }
+
+        const char* playerName = netGetName(net, i);
+        if (!playerName) playerName = "";
+        int nameX = cellX + std::max(baseNameOffset, (fkeyW > 0) ? (2 + fkeyW + 2) : baseNameOffset);
+        int nameW = 0, nameH = 0;
+        DisplayRenderFont(display, MapChatFontId(origFont), chatBmp,
+                          nameX, cellY, playerName, &nameW, &nameH);
+
+        if (connected) {
+            uint8_t numTeams = W2::Field<uint8_t>(global, 0x954F);
+            int teamCount = 0;
+            for (int t = 0; t < static_cast<int>(numTeams); ++t) {
+                int owner = static_cast<int>(W2::Field<int8_t>(global, 0x9550 + static_cast<size_t>(t) * 0x108));
+                if (owner == i) ++teamCount;
+            }
+            if (teamCount > 0) {
+                int barRight = cellX + colW;
+                int barX = barRight - teamCount * 4;
+                BmpFillRect(chatBmp, barX - 1, cellY, barRight, cellY + lineH, 0);
+                for (int t = 0; t < static_cast<int>(numTeams); ++t) {
+                    int owner = static_cast<int>(W2::Field<int8_t>(global, 0x9550 + static_cast<size_t>(t) * 0x108));
+                    if (owner == i) {
+                        int teamColor = W2::Field<int32_t>(global, 0x30EC + static_cast<size_t>(t) * 4);
+                        BmpFillRect(chatBmp, barX, cellY + 1, barX + 3, cellY + lineH - 1, teamColor);
+                        barX += 4;
+                    }
+                }
+            }
+        }
+    }
+
+    BmpSetClip(chatBmp, 0, 0, bw, bh);
+
+    int divBottom = std::min(bh, (numLines + 1) * lineH + 3);
+    for (int c = 0; c < numCols; ++c) {
+        BmpDrawVLine(chatBmp, chatTextW + c * colW, 0, divBottom, borderCol);
+    }
+}
+
+int __fastcall Hook_GameRenderChat(void* game, void*) {
+    if (!game) return 0;
+    void* global = W2::Field<void*>(game, 0x5C9C);
+    auto* chatBmp = W2::Field<W2::BitmapImage*>(game, 0x10);
+    void* editBox = W2::Field<void*>(game, 0x14);
+    if (!global || !chatBmp || !editBox) return 0;
+    void* display = W2::Field<void*>(global, 0x04);
+    if (!display) return 0;
+
+    EnsureChatPlayerColumns(game);
+
+    using EditIsDirtyFn = int (__thiscall*)(void*);
+    using EditRenderFn  = W2::BitmapImage* (__thiscall*)(void*, int, int*, int*);
+    auto editIsDirty = reinterpret_cast<EditIsDirtyFn>(W2::ResolveVA(W2::VA_EDITBOX_IS_DIRTY));
+    auto editRender  = reinterpret_cast<EditRenderFn>(W2::ResolveVA(W2::VA_EDITBOX_RENDER));
+
+    int numLines = std::max(1, W2::Field<int32_t>(game, 0x12C));
+    int lineH = GetChatLineHeight();
+
+    if (editIsDirty(editBox) != 0) {
+        W2::Field<int32_t>(game, 0x244) = 0x19;
+    }
+
+    int drawCursor = 0;
+    if (W2::Field<int32_t>(game, 0x204) != 0) {
+        int tick = W2::Field<int32_t>(global, 0x9DD8);
+        if (((tick / 16) & 1) != 0 || W2::Field<int32_t>(game, 0x244) != 0) {
+            drawCursor = 1;
+        }
+    }
+
+    int editW = 0, editH = 0;
+    W2::BitmapImage* editBmp = editRender(editBox, drawCursor, &editW, &editH);
+
+    int chatTextW = W2::Field<int32_t>(game, 0x168);
+    if (chatTextW <= 0 || chatTextW > chatBmp->width) {
+        chatTextW = chatBmp->width;
+    }
+
+    int histH = numLines * lineH;
+    int inputY = histH + 2;
+    int blitW = std::max(0, chatTextW - 4);
+    if (editBmp && blitW > 0 && editH > 0) {
+        BmpBlit(chatBmp, 2, inputY, blitW, editH, editBmp, 0, 0, 0);
+    }
+
+    int borderCol = W2::Field<int32_t>(global, 0x310C);
+    int bw = chatBmp->width;
+    int bh = chatBmp->height;
+    int borderBottom = std::min(bh, (numLines + 1) * lineH + 3);
+    int divY = histH + 1;
+
+    BmpDrawHLine(chatBmp, 0, bw, 0, borderCol);
+    BmpDrawHLine(chatBmp, 0, bw, borderBottom - 1, borderCol);
+    BmpDrawHLine(chatBmp, 0, chatTextW, divY, borderCol);
+    BmpDrawVLine(chatBmp, bw - 1, 0, borderBottom, borderCol);
+    BmpDrawVLine(chatBmp, 0, 0, borderBottom, borderCol);
+
+    DisplayDrawBitmap(display, 0, 0, chatBmp, 0, 0, bw, bh, 0x400000);
+    return 1;
+}
+
+bool InstallChatFontHooks() {
+    if (GetConfig().chatFont == ChatFont::Default) {
+        return true; // Native Worms 2 default — no changes made
+    }
+
+    struct ChatSiteCheck {
+        uintptr_t va;
+        uint8_t expected[6];
+        size_t len;
+    };
+    static const ChatSiteCheck kChecks[] = {
+        { W2::VA_GAME_CHAT_BMP_CALL,  { 0xE8, 0x74, 0xD3, 0xFF, 0xFF, 0x00 }, 5 },
+        { W2::VA_GAME_CHAT_EDIT_CALL, { 0xE8, 0x08, 0xC3, 0x01, 0x00, 0x00 }, 5 },
+        { W2::VA_GAME_ADD_CHAT_LINE,  { 0x83, 0xEC, 0x08, 0x53, 0x56, 0x00 }, 5 },
+        { W2::VA_GAME_DRAW_PLAYERS,   { 0x81, 0xEC, 0x24, 0x01, 0x00, 0x00 }, 6 },
+        { W2::VA_GAME_RENDER_CHAT,    { 0x83, 0xEC, 0x10, 0x53, 0x56, 0x00 }, 5 },
+    };
+
+    for (const ChatSiteCheck& c : kChecks) {
+        if (std::memcmp(reinterpret_cast<const void*>(W2::ResolveVA(c.va)), c.expected, c.len) != 0) {
+            Log("ChatFont: byte verification failed at VA 0x%08X; keeping native chat font.",
+                static_cast<unsigned>(c.va));
+            return false;
+        }
+    }
+
+    bool ok = true;
+    ok &= W2::WriteJump(W2::VA_GAME_CHAT_BMP_CALL,  reinterpret_cast<const void*>(Hook_ChatBitmapCtor),     5, true);
+    ok &= W2::WriteJump(W2::VA_GAME_CHAT_EDIT_CALL, reinterpret_cast<const void*>(Hook_ChatEditBoxCtor),    5, true);
+    ok &= W2::WriteJump(W2::VA_GAME_ADD_CHAT_LINE,  reinterpret_cast<const void*>(Hook_GameAddChatLine),    5, false);
+    ok &= W2::WriteJump(W2::VA_GAME_DRAW_PLAYERS,   reinterpret_cast<const void*>(Hook_GameDrawPlayerList), 6, false);
+    ok &= W2::WriteJump(W2::VA_GAME_RENDER_CHAT,    reinterpret_cast<const void*>(Hook_GameRenderChat),     5, false);
+    g_chatFontHooksInstalled = ok;
+    Log("ChatFont hooks installed (ok=%d, fontId=%d, lineH=%d)",
+        ok ? 1 : 0, GetChatInputFontId(), GetChatLineHeight());
+    return ok;
+}
+
 int __fastcall SplitZoom_ChatHook(void* game, void*) {
     auto fn = reinterpret_cast<NativeVoidMethod>(W2::ExeBase() + 0x46360);
     if (!g_frameActive || W2::Field<void*>(game, 0x5C9C) != g_frameGlobal) {
@@ -794,6 +1188,7 @@ int __fastcall SplitZoom_ChatHook(void* game, void*) {
     if (!bitmap || bitmap->bitDepth != 8) {
         return fn(game);
     }
+    EnsureChatPlayerColumns(game);
     int savedW = W2::Field<int32_t>(g_frameGlobal, 0x3114);
     W2::Field<int32_t>(g_frameGlobal, 0x3114) = bitmap->width;
     g_chatTextWidth = W2::Field<int32_t>(game, 0x168);
@@ -1432,7 +1827,7 @@ int __fastcall Hook_DrawBitmap(void* self, void*, int xFp, int yFp, W2::BitmapIm
                                int sx0, int sy0, int sx1, int sy1, int flags) {
     if (g_splitZoomInstalled && g_frameActive && self == g_frameDisplay) {
         if (img && img == g_chatBitmap) {
-            GetRenderer().DrawChatBitmap(img, g_chatTextWidth,
+            GetRenderer().DrawChatBitmap(img, g_chatTextWidth, GetActiveChatLineHeight(),
                                          static_cast<float>(g_uiScaleX),
                                          static_cast<float>(g_uiScaleY));
             return 1;
@@ -1700,6 +2095,9 @@ bool InstallHooks() {
 
     // 7. Split Zoom hooks (independent world zoom & Ctrl+UI zoom)
     InstallSplitZoomHooks();
+
+    // 8. Chat font & layout hooks ([Chat] Font in render.ini)
+    InstallChatFontHooks();
 
     // 8. Apply initial resolution patch before Init_Game runs
     DetectMapProperties();

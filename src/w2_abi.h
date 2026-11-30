@@ -124,12 +124,23 @@ constexpr uintptr_t VA_RENDER_GAME         = 0x00434750;
 constexpr uintptr_t VA_DD_GAME_RENDER      = 0x00434830;
 constexpr uintptr_t VA_DD_MOUSE_READ       = 0x004342C0;
 constexpr uintptr_t VA_LOAD_BITMAP         = 0x0043E2A0;
+constexpr uintptr_t VA_BITMAP_CTOR         = 0x0043E650;
 constexpr uintptr_t VA_BITMAP_SIZE         = 0x0043E8D0;
+constexpr uintptr_t VA_CHAT_LOG_WRITE      = 0x00405340;
+constexpr uintptr_t VA_GAME_CHAT_BMP_CALL  = 0x004412D7;
+constexpr uintptr_t VA_GAME_CHAT_EDIT_CALL = 0x00441343;
+constexpr uintptr_t VA_GAME_ADD_CHAT_LINE  = 0x00443330;
+constexpr uintptr_t VA_GAME_DRAW_PLAYERS   = 0x004460C0;
+constexpr uintptr_t VA_GAME_RENDER_CHAT    = 0x00446360;
 constexpr uintptr_t VA_GAME_APPLY_FADE     = 0x004464E0;
 constexpr uintptr_t VA_GAME_RENDER         = 0x00446630;
+constexpr uintptr_t VA_EDITBOX_CTOR        = 0x0045D650;
+constexpr uintptr_t VA_EDITBOX_IS_DIRTY    = 0x0045D8C0;
+constexpr uintptr_t VA_EDITBOX_RENDER      = 0x0045D930;
 constexpr uintptr_t VA_GAMESCENE_RENDER    = 0x0040F330;
 constexpr uintptr_t VA_GAMESCENE_COMPARE   = 0x00410100;
 constexpr uintptr_t VA_WATER_RISE_HOOK     = 0x004285FE;
+constexpr uintptr_t VA_CHAT_LINE_BUF       = 0x004928A0;
 
 // Globals in worms2.exe
 constexpr uintptr_t VA_GLOBAL_HWND         = 0x0048BCE8;

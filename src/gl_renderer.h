@@ -83,7 +83,7 @@ public:
     // Drawing primitives (called from hooked DD_Display methods)
     void DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) override;
     void DrawBitmap(int xFp, int yFp, W2::BitmapImage* img, int sx0, int sy0, int sx1, int sy1, int flags) override;
-    void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, float uiScaleX, float uiScaleY) override;
+    void DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int chatLineHeight, float uiScaleX, float uiScaleY) override;
     void DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags) override;
     void DrawGradient(int y, W2::BitmapImage* gradImg) override;
     void DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) override;

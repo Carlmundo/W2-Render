@@ -28,6 +28,13 @@ enum class GLBackendPref {
     GL11
 };
 
+enum class ChatFont {
+    Default, // No changes (native Worms 2 chat: smlwht2 / 12px)
+    Small,   // data\fnt\smlwht1.fnt (ID 7,  12px) + sml*1 color fonts
+    Medium,  // data\fnt\stdwht1.fnt (ID 15, 16px) + std*1 color fonts
+    Large    // data\fnt\medwht1.fnt (ID 23, 24px) + med*1 color fonts
+};
+
 struct Config {
     RendererAPI rendererApi = RendererAPI::Auto;
     DisplayMode displayMode = DisplayMode::Borderless;
@@ -45,6 +52,9 @@ struct Config {
     TextureFilter textureFilter = TextureFilter::Bicubic;
     bool smoothSkyGradient = true;
     bool motionInterpolation = true;
+
+    // Chat ([Chat] in render.ini)
+    ChatFont chatFont = ChatFont::Default;
 
     // Zooming ([Zooming] in render.ini + [Keys] in Keys.ini)
     bool enableZoom = true;
