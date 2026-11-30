@@ -2266,6 +2266,10 @@ void GLRenderer::Flip() {
     FlushWorldFbo();
     EnsureWaterExtensionDrawn();
     SwapBuffers(hdc_);
+    if (GetConfig().limitFps == 0 && hwnd_ && IsIconic(hwnd_)) {
+        // Pace background loop (~60 Hz > 50 Hz W2 tick) when minimized so VSync doesn't spin CPU
+        Sleep(16);
+    }
     worldFboActive_ = false;
     worldFboFlushed_ = false;
     worldTopClipLogical_ = 0;

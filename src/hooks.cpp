@@ -418,10 +418,13 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             *W2::PtrAt<int32_t>(W2::VA_GLOBAL_QUIT_FLAG) = 1;
             return 0;
 
+        case WM_MOVE:
+            // Hide WM_MOVE from Worms 2's WndProc so minimizing doesn't set
+            // VA_GLOBAL_IS_MINIMIZED=1 and stall the game/network loop.
+            return DefWindowProcA(hWnd, msg, wParam, lParam);
+
         case WM_SIZE: {
-            if (wParam == SIZE_MINIMIZED) {
-                *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 1;
-            } else {
+            if (wParam != SIZE_MINIMIZED) {
                 *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
                 int cw = LOWORD(lParam);
                 int ch = HIWORD(lParam);
@@ -433,12 +436,19 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
 
+        case WM_ACTIVATE:
+        case WM_NCACTIVATE:
+            // Hide activation messages from Worms 2's WndProc to prevent Alt+Tab issues.
+            return DefWindowProcA(hWnd, msg, wParam, lParam);
+
         case WM_ACTIVATEAPP: {
             bool active = (wParam != 0);
             g_windowActive = active;
-            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = active ? 1 : 0;
+            // Always keep Worms 2 believing the app is active & unminimized so it keeps
+            // running its render/network loop and doesn't time out in online games on Alt+Tab.
+            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = 1;
+            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
             if (active) {
-                *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
                 if (!g_cursorReleased) {
                     while (ShowCursor(FALSE) >= 0) {}
                     RecenterCursorInClient(hWnd);
