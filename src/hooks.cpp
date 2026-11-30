@@ -127,8 +127,10 @@ volatile bool g_frameActive = false;
 volatile bool g_renderBusy = false;
 volatile unsigned g_directUIDepth = 0;
 
-int g_uiStep = 10;          // tenths (5..30 => 0.5x..3.0x, 10 = 1.0x native)
-double g_uiCurrentStep = 10.0;
+constexpr int kMinUIStep = 10;      // 1.0x (initial loaded UI size)
+constexpr int kMaxUIStep = 30;      // 3.0x
+int g_uiStep = kMinUIStep;          // tenths (10..30 => 1.0x..3.0x, 10 = initial size)
+double g_uiCurrentStep = static_cast<double>(kMinUIStep);
 DWORD g_uiScaleLastTick = 0;
 bool g_uiScaleClockStarted = false;
 
@@ -353,7 +355,7 @@ void ResetWorldZoom() {
 void ChangeUIScale(int direction) {
     if (!g_splitZoomInstalled || !direction) return;
     int current = g_pendingUIStep ? g_pendingUIStep : g_uiStep;
-    int next = ClampInt(current + direction, 5, 30);
+    int next = ClampInt(current + direction, kMinUIStep, kMaxUIStep);
     if (next == current) return;
     if (g_renderBusy || g_frameActive) {
         g_pendingUIStep = next;
@@ -369,11 +371,11 @@ void ChangeUIScale(int direction) {
 void ResetUIScale() {
     if (!g_splitZoomInstalled) return;
     if (g_renderBusy || g_frameActive) {
-        g_pendingUIStep = 10;
+        g_pendingUIStep = kMinUIStep;
         return;
     }
     g_pendingUIStep = 0;
-    g_uiStep = 10;
+    g_uiStep = kMinUIStep;
     g_mouseRemainder = MouseRemainder{};
     RequestImmediateRedraw();
 }
