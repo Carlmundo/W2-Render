@@ -1646,7 +1646,7 @@ void* __fastcall Hook_DD_Display_Ctor(void* self, void*, HINSTANCE /*hInstance*/
 
     if (!InitializeRenderer(hWnd, targetW, targetH)) {
         MessageBoxA(hWnd,
-            "W2-Render failed to initialize OpenGL or Direct3D 9.\nPlease check W2Render.log for details.",
+            "W2-Render failed to initialize OpenGL or Direct3D 9.\nPlease check render.log for details.",
             "W2-Render Error", MB_OK | MB_ICONERROR);
     } else {
         GetRenderer().SetBaseAspectResolution(g_baseWidth, g_baseHeight);
@@ -2106,7 +2106,7 @@ bool InstallHooks() {
     // 7. Split Zoom hooks (independent world zoom & Ctrl+UI zoom)
     InstallSplitZoomHooks();
 
-    // 8. Chat font & layout hooks ([Chat] Font in render.ini)
+    // 8. Chat font & layout hooks ([Enhance] ChatFont in render.ini)
     InstallChatFontHooks();
 
     // 8. Apply initial resolution patch before Init_Game runs

@@ -875,15 +875,15 @@ void GLRenderer::ApplyWindowStyle(DisplayMode mode) {
             winW = savedWindowRect_.right - savedWindowRect_.left;
             winH = savedWindowRect_.bottom - savedWindowRect_.top;
         } else {
-            int cw = GetConfig().windowWidth > 0 ? GetConfig().windowWidth : renderW_;
-            int ch = GetConfig().windowHeight > 0 ? GetConfig().windowHeight : renderH_;
+            int cw = renderW_;
+            int ch = renderH_;
 
             // Keep initial windowed client comfortably inside desktop work area if auto-sized
             RECT work = {};
             SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
             int maxW = (work.right - work.left) - 40;
             int maxH = (work.bottom - work.top) - 60;
-            if (GetConfig().windowWidth == 0 && GetConfig().windowHeight == 0 && (cw > maxW || ch > maxH)) {
+            if (cw > maxW || ch > maxH) {
                 double scale = std::min(static_cast<double>(maxW) / cw, static_cast<double>(maxH) / ch);
                 cw = std::max(320, static_cast<int>(cw * scale));
                 ch = std::max(200, static_cast<int>(ch * scale));
@@ -894,13 +894,8 @@ void GLRenderer::ApplyWindowStyle(DisplayMode mode) {
             winW = adj.right - adj.left;
             winH = adj.bottom - adj.top;
 
-            if (GetConfig().centerWindow) {
-                winX = work.left + ((work.right - work.left) - winW) / 2;
-                winY = work.top + ((work.bottom - work.top) - winH) / 2;
-            } else {
-                winX = work.left + 40;
-                winY = work.top + 40;
-            }
+            winX = work.left + ((work.right - work.left) - winW) / 2;
+            winY = work.top + ((work.bottom - work.top) - winH) / 2;
         }
 
         SetWindowPos(hwnd_, HWND_NOTOPMOST, winX, winY, winW, winH,

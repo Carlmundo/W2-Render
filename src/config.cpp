@@ -36,7 +36,7 @@ static void WriteDefaultIni(const std::string& iniPath) {
     if (!f) return;
     static const char* kDefaultIni =
         "[Display]\r\n"
-        "; Renderer - auto, opengl, or direct3d9\r\n"
+        "; Renderer - auto, direct3d9, or opengl\r\n"
         "Renderer = auto\r\n\r\n"
         "; Display mode - windowed, borderless, or fullscreen\r\n"
         "DisplayMode = borderless\r\n\r\n"
@@ -46,43 +46,40 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "; Cavern map resolution (0 = clamped value of OpenWidth/OpenHeight)\r\n"
         "CavernWidth = 0\r\n"
         "CavernHeight = 0\r\n\r\n"
-        "; Window size in windowed mode (0 = match OpenWidth/OpenHeight)\r\n"
-        "WindowWidth = 0\r\n"
-        "WindowHeight = 0\r\n\r\n"
-        "; Center window on screen when in windowed mode\r\n"
-        "CenterWindow = 1\r\n\r\n"
         "; VSync\r\n"
         "VSync = 1\r\n\r\n"
         "; Frame rate limit (0 = unlimited)\r\n"
         "LimitFPS = 0\r\n\r\n"
-        "; Allow Alt+Enter to toggle between windowed and borderless fullscreen\r\n"
-        "AltEnter = 1\r\n\r\n"
-        "[Quality]\r\n"
+        "[Enhance]\r\n"
         "; Texture filter - nearest or bicubic (original or smooth)\r\n"
         "TextureFilter = bicubic\r\n\r\n"
         "; Smooth sky gradient - 0 = classic/dithered sky, 1 = smooth 24-bit sky gradient\r\n"
         "SmoothSkyGradient = 1\r\n\r\n"
-        "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS interpolation (online safe)\r\n"
+        "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS interpolation\r\n"
         "MotionInterpolation = 1\r\n\r\n"
-        "[Zooming]\r\n"
+        "; In-game chat font - default (original), small, medium, or large\r\n"
+        "ChatFont = medium\r\n\r\n"
+        "[Zoom]\r\n"
         "; Enable in-game zooming (hold Ctrl to zoom UI)\r\n"
         "Enable = 1\r\n\r\n"
         "; Zoom with mouse wheel (middle-click to reset)\r\n"
-        "UseMouseWheel = 1\r\n\r\n"
+        "MouseWheel = 1\r\n\r\n"
         "; Zoom with keyboard keys (configured via rebind.exe / Keys.ini)\r\n"
-        "UseKeyboardZoom = 1\r\n\r\n"
+        "Keyboard = 1\r\n\r\n"
         "; Zoom with touchscreen/trackpad pinch\r\n"
-        "UseTouchscreenZoom = 1\r\n\r\n"
+        "Touchscreen = 1\r\n\r\n"
         "[Input]\r\n"
         "; Mouse sensitivity multiplier (1.0 = default)\r\n"
         "MouseSensitivity = 1.0\r\n\r\n"
         "; Allow Ctrl+G to release/recapture cursor in windowed mode\r\n"
         "UnlockCursor = 1\r\n\r\n"
+        "; Allow Alt+Enter to toggle between windowed and borderless fullscreen\r\n"
+        "AltEnter = 1\r\n\r\n"
         "[Debug]\r\n"
-        "; Logging to W2Render.log\r\n"
-        "EnableLog = 1\r\n\r\n"
+        "; Logging to render.log\r\n"
+        "Log = 0\r\n\r\n"
         "; OpenGL version select - auto (3.3 -> 2.0 -> 1.1), 3.3, 2.0, or 1.1\r\n"
-        "OpenGLBackend = auto\r\n";
+        "OpenGLVersion = auto\r\n";
     fwrite(kDefaultIni, 1, strlen(kDefaultIni), f);
     fclose(f);
 }
@@ -113,7 +110,7 @@ void LoadConfig(HMODULE hModule) {
     std::string dir = GetModuleDirectory(hModule);
     g_config.iniPath = dir + "render.ini";
     g_config.keysIniPath = dir + "Keys.ini";
-    g_config.logPath = dir + "W2Render.log";
+    g_config.logPath = dir + "render.log";
 
     if (!FileExists(g_config.iniPath)) {
         WriteDefaultIni(g_config.iniPath);
@@ -146,15 +143,11 @@ void LoadConfig(HMODULE hModule) {
     g_config.height = GetPrivateProfileIntA("Display", "OpenHeight", 0, ini);
     g_config.cavernWidth = GetPrivateProfileIntA("Display", "CavernWidth", 0, ini);
     g_config.cavernHeight = GetPrivateProfileIntA("Display", "CavernHeight", 0, ini);
-    g_config.windowWidth = GetPrivateProfileIntA("Display", "WindowWidth", 0, ini);
-    g_config.windowHeight = GetPrivateProfileIntA("Display", "WindowHeight", 0, ini);
-    g_config.centerWindow = GetPrivateProfileIntA("Display", "CenterWindow", 1, ini) != 0;
     g_config.vsync = GetPrivateProfileIntA("Display", "VSync", 1, ini) != 0;
     g_config.limitFps = GetPrivateProfileIntA("Display", "LimitFPS", 0, ini);
     if (g_config.limitFps < 0) g_config.limitFps = 0;
-    g_config.altEnterToggle = GetPrivateProfileIntA("Display", "AltEnter", 1, ini) != 0;
 
-    GetPrivateProfileStringA("Quality", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
+    GetPrivateProfileStringA("Enhance", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
     std::string filt = ToLower(buf);
     if (filt == "nearest" || filt == "point" || filt == "pixel") {
         g_config.textureFilter = TextureFilter::Nearest;
@@ -162,13 +155,26 @@ void LoadConfig(HMODULE hModule) {
         g_config.textureFilter = TextureFilter::Bicubic;
     }
 
-    g_config.smoothSkyGradient = GetPrivateProfileIntA("Quality", "SmoothSkyGradient", 1, ini) != 0;
-    g_config.motionInterpolation = GetPrivateProfileIntA("Quality", "MotionInterpolation", 1, ini) != 0;
+    g_config.smoothSkyGradient = GetPrivateProfileIntA("Enhance", "SmoothSkyGradient", 1, ini) != 0;
+    g_config.motionInterpolation = GetPrivateProfileIntA("Enhance", "MotionInterpolation", 1, ini) != 0;
 
-    g_config.enableZoom = GetPrivateProfileIntA("Zooming", "Enable", 1, ini) != 0;
-    g_config.useMouseWheel = GetPrivateProfileIntA("Zooming", "UseMouseWheel", 1, ini) != 0;
-    g_config.useKeyboardZoom = GetPrivateProfileIntA("Zooming", "UseKeyboardZoom", 1, ini) != 0;
-    g_config.useTouchscreenZoom = GetPrivateProfileIntA("Zooming", "UseTouchscreenZoom", 1, ini) != 0;
+    GetPrivateProfileStringA("Enhance", "ChatFont", "medium", buf, sizeof(buf), ini);
+    std::string chatFontStr = ToLower(buf);
+    if (chatFontStr == "default") {
+        g_config.chatFont = ChatFont::Default;
+    } else if (chatFontStr == "small") {
+        g_config.chatFont = ChatFont::Small;
+    } else if (chatFontStr == "large") {
+        g_config.chatFont = ChatFont::Large;
+    } else {
+        g_config.chatFont = ChatFont::Medium;
+        chatFontStr = "medium";
+    }
+
+    g_config.enableZoom = GetPrivateProfileIntA("Zoom", "Enable", 1, ini) != 0;
+    g_config.useMouseWheel = GetPrivateProfileIntA("Zoom", "MouseWheel", 1, ini) != 0;
+    g_config.useKeyboardZoom = GetPrivateProfileIntA("Zoom", "Keyboard", 1, ini) != 0;
+    g_config.useTouchscreenZoom = GetPrivateProfileIntA("Zoom", "Touchscreen", 1, ini) != 0;
 
     // Read zoom keybindings from Keys.ini (same behavior & defaults as wkReSolution)
     const char* keysIni = g_config.keysIniPath.c_str();
@@ -184,9 +190,10 @@ void LoadConfig(HMODULE hModule) {
         g_config.mouseSensitivity = 1.0f;
     }
     g_config.allowCursorRelease = GetPrivateProfileIntA("Input", "UnlockCursor", 1, ini) != 0;
-    g_config.enableLog = GetPrivateProfileIntA("Debug", "EnableLog", 1, ini) != 0;
+    g_config.altEnterToggle = GetPrivateProfileIntA("Input", "AltEnter", 1, ini) != 0;
+    g_config.enableLog = GetPrivateProfileIntA("Debug", "Log", 0, ini) != 0;
 
-    GetPrivateProfileStringA("Debug", "OpenGLBackend", "auto", buf, sizeof(buf), ini);
+    GetPrivateProfileStringA("Debug", "OpenGLVersion", "auto", buf, sizeof(buf), ini);
     std::string backendStr = ToLower(buf);
     if (backendStr == "3.3" || backendStr == "gl33" || backendStr == "33") {
         g_config.preferredBackend = GLBackendPref::GL33;
@@ -203,13 +210,13 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d Window=%dx%d VSync=%d LimitFPS=%d Filter=%s Interp=%d Zoom=%d",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Interp=%d Zoom=%d ChatFont=%s",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
-        g_config.windowWidth, g_config.windowHeight,
         g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
         g_config.motionInterpolation ? 1 : 0,
-        g_config.enableZoom ? 1 : 0);
+        g_config.enableZoom ? 1 : 0,
+        chatFontStr.c_str());
     Log("Zoom keys (Keys.ini=%s): ZoomIn=0x%02X ZoomOut=0x%02X ZoomReset=0x%02X NumpadPlus=0x%02X NumpadMinus=0x%02X",
         FileExists(g_config.keysIniPath) ? "found" : "defaults",
         g_config.keyZoomIn, g_config.keyZoomOut, g_config.keyZoomReset,

@@ -42,21 +42,16 @@ struct Config {
     int height = 0;         // 0 = auto desktop height
     int cavernWidth = 0;    // 0 = use width (safely clamped)
     int cavernHeight = 0;   // 0 = use height (safely clamped)
-    int windowWidth = 0;    // 0 = match render width
-    int windowHeight = 0;   // 0 = match render height
-    bool centerWindow = true;
     bool vsync = true;
     int limitFps = 0;       // 0 = unlimited
-    bool altEnterToggle = true;
 
+    // Enhance ([Enhance] in render.ini)
     TextureFilter textureFilter = TextureFilter::Bicubic;
     bool smoothSkyGradient = true;
     bool motionInterpolation = true;
+    ChatFont chatFont = ChatFont::Medium;
 
-    // Chat ([Chat] in render.ini)
-    ChatFont chatFont = ChatFont::Default;
-
-    // Zooming ([Zooming] in render.ini + [Keys] in Keys.ini)
+    // Zoom ([Zoom] in render.ini + [Keys] in Keys.ini)
     bool enableZoom = true;
     bool useMouseWheel = true;
     bool useKeyboardZoom = true;
@@ -67,10 +62,12 @@ struct Config {
     UINT keyNumpadMinus = VK_SUBTRACT;   // Keys.ini [Keys] NumpadMinus (default VK_SUBTRACT)
     UINT keyZoomReset = VK_END;          // Keys.ini [Keys] ZoomReset (default VK_END)
 
+    // Input ([Input] in render.ini)
     float mouseSensitivity = 1.0f;
     bool allowCursorRelease = true;
+    bool altEnterToggle = true;
 
-    bool enableLog = true;
+    bool enableLog = false;
     GLBackendPref preferredBackend = GLBackendPref::Auto;
 
     std::string iniPath;
