@@ -94,6 +94,8 @@ bool D3D9Renderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 
     std::memset(basePalette_, 0, sizeof(basePalette_));
     std::memset(paletteGroup_, 1, sizeof(paletteGroup_));
+    fadeBlack_ = 0.0f;
+    flashWhite_ = 0.0f;
 
     activeMode_ = GetConfig().displayMode;
     ApplyWindowStyle(activeMode_);
@@ -107,6 +109,10 @@ bool D3D9Renderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 
     UpdatePresentRect();
     ClearBackbuffer();
+    if (device_) {
+        device_->Present(nullptr, nullptr, nullptr, nullptr);
+        needsFrameClear_ = true;
+    }
 
     initialized_ = true;
     D3DADAPTER_IDENTIFIER9 ident = {};

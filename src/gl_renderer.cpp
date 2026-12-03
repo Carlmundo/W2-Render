@@ -526,6 +526,8 @@ bool GLRenderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 
     std::memset(basePalette_, 0, sizeof(basePalette_));
     std::memset(paletteGroup_, 1, sizeof(paletteGroup_));
+    fadeBlack_ = 0.0f;
+    flashWhite_ = 0.0f;
 
     activeMode_ = GetConfig().displayMode;
     ApplyWindowStyle(activeMode_);
@@ -549,6 +551,8 @@ bool GLRenderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 
     UpdatePresentRect();
     ClearBackbuffer();
+    SwapBuffers(hdc_);
+    needsFrameClear_ = true;
 
     initialized_ = true;
     const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));

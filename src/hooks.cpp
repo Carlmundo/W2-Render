@@ -1472,7 +1472,6 @@ struct SplitPatch {
 #define SZ_SLOT(site, target, fn) { (site), (target), reinterpret_cast<const void*>(fn), false, {}, {} }
 
 SplitPatch g_splitPatches[] = {
-    SZ_CALL(0x348B1, 0x46630, SplitZoom_FrameHook),
     SZ_SLOT(0x6B9B8, 0x34830, SplitZoom_PresentHook),
     SZ_CALL(0x468F0, 0x0F330, SplitZoom_SceneHook),
     SZ_CALL(0x07F34, 0x07690, (SplitZoom_LayoutHook<0x07690, 0x74>)),
@@ -1943,6 +1942,22 @@ int __fastcall Hook_GameApplyFade(void* game, void*) {
     return flashWhite;
 }
 
+// Worms 2 calls Game::apply_fade (0x4464E0) at the END of Game::render (0x446A4B) because
+// 8-bit DirectDraw applies hardware palette fades at scanout/Flip time. True-color GPU
+// shaders apply fade/flash during draw calls, so sync fade state BEFORE Game::render draws
+// (preventing a 1-frame full-brightness flash on startup before the fade-in from black).
+int __fastcall Hook_GameRender(void* game, void*) {
+    if (!g_frameActive && game && GetRenderer().IsInitialized() &&
+        !*W2::PtrAt<int32_t>(W2::VA_GLOBAL_SUSPENDED)) {
+        Hook_GameApplyFade(game, nullptr);
+    }
+    if (g_splitZoomInstalled) {
+        return SplitZoom_FrameHook(game, nullptr);
+    }
+    auto nativeRender = reinterpret_cast<NativeVoidMethod>(W2::ResolveVA(W2::VA_GAME_RENDER));
+    return nativeRender(game);
+}
+
 // Improved ColourPalette::insert (0x45A0E0) with nearest-color fallback instead of -1 corruption
 int __fastcall Hook_ColourPaletteInsert(W2::ColourPalette* pal, void*, const uint16_t* rgb) {
     if (!pal || !rgb) return 0;
@@ -2091,8 +2106,9 @@ bool InstallHooks() {
     ok &= PatchVtableSlot(35, reinterpret_cast<const void*>(Hook_DrawWindow));
     ok &= PatchVtableSlot(36, reinterpret_cast<const void*>(Hook_DD_IsBusy));
 
-    // 3. Smooth GPU fading / lightning flash hook
+    // 3. Smooth GPU fading / lightning flash hook + pre-frame fade sync
     ok &= W2::WriteJump(W2::VA_GAME_APPLY_FADE, reinterpret_cast<const void*>(Hook_GameApplyFade));
+    ok &= W2::WriteJump(W2::VA_DD_GAME_RENDER_CALL, reinterpret_cast<const void*>(Hook_GameRender), 5, true);
 
     // 4. Nearest-color fallback in ColourPalette::insert
     ok &= W2::WriteJump(W2::VA_COLOURPALETTE_INSERT, reinterpret_cast<const void*>(Hook_ColourPaletteInsert));
