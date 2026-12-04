@@ -1281,7 +1281,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
     int savedCount = count;
 
     if (!g_splitZoomInstalled || !g_frameActive || display != g_frameDisplay) {
-        if (GetConfig().motionInterpolation && savedCount > 0 && savedCount <= 65536) {
+        if (GetConfig().smoothMotion && savedCount > 0 && savedCount <= 65536) {
             RenderInterpolatedWorldScene(scene, display, camera, calls, savedCount, nativeRender);
         } else {
             nativeRender(scene, display, camera);
@@ -1322,7 +1322,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
     count = nWorld;
     GetRenderer().SetUIMode(false, 1.0f, 1.0f);
     _ReadWriteBarrier();
-    if (GetConfig().motionInterpolation) {
+    if (GetConfig().smoothMotion) {
         RenderInterpolatedWorldScene(scene, display, camera, calls, nWorld, nativeRender);
     } else {
         nativeRender(scene, display, camera);
@@ -1500,8 +1500,8 @@ bool InstallSplitZoomHooks() {
     if (g_splitZoomInstalled) return true;
     const Config& cfg = GetConfig();
     if (!cfg.enableZoom) {
-        // Still install the standalone scene hook if MotionInterpolation is enabled while zooming is off
-        if (cfg.motionInterpolation && !g_interpSceneHookInstalled) {
+        // Still install the standalone scene hook if SmoothMotion is enabled while zooming is off
+        if (cfg.smoothMotion && !g_interpSceneHookInstalled) {
             uintptr_t base = W2::ExeBase();
             const DWORD rva = 0x468F0;
             const DWORD origRva = 0x0F330;
@@ -1516,7 +1516,7 @@ bool InstallSplitZoomHooks() {
                 std::memcpy(g_interpSceneRepl + 1, &relHook, 4);
                 if (W2::WriteMemory(reinterpret_cast<void*>(base + rva), g_interpSceneRepl, 5)) {
                     g_interpSceneHookInstalled = true;
-                    Log("MotionInterpolation scene hook installed (standalone).");
+                    Log("SmoothMotion scene hook installed (standalone).");
                 }
             }
         }

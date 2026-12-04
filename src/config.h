@@ -48,7 +48,7 @@ struct Config {
     // Enhance ([Enhance] in render.ini)
     TextureFilter textureFilter = TextureFilter::Bicubic;
     bool smoothSkyGradient = true;
-    bool motionInterpolation = true;
+    bool smoothMotion = true;
     ChatFont chatFont = ChatFont::Medium;
 
     // Zoom ([Zoom] in render.ini + [Keys] in Keys.ini)

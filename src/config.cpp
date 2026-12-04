@@ -55,8 +55,8 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "TextureFilter = bicubic\r\n\r\n"
         "; Smooth sky gradient - 0 = classic/dithered sky, 1 = smooth 24-bit sky gradient\r\n"
         "SmoothSkyGradient = 1\r\n\r\n"
-        "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS interpolation\r\n"
-        "MotionInterpolation = 1\r\n\r\n"
+        "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS movement\r\n"
+        "SmoothMotion = 1\r\n\r\n"
         "; In-game chat font - default (original), small, medium, or large\r\n"
         "ChatFont = medium\r\n\r\n"
         "[Zoom]\r\n\r\n"
@@ -156,7 +156,7 @@ void LoadConfig(HMODULE hModule) {
     }
 
     g_config.smoothSkyGradient = GetPrivateProfileIntA("Enhance", "SmoothSkyGradient", 1, ini) != 0;
-    g_config.motionInterpolation = GetPrivateProfileIntA("Enhance", "MotionInterpolation", 1, ini) != 0;
+    g_config.smoothMotion = GetPrivateProfileIntA("Enhance", "SmoothMotion", 1, ini) != 0;
 
     GetPrivateProfileStringA("Enhance", "ChatFont", "medium", buf, sizeof(buf), ini);
     std::string chatFontStr = ToLower(buf);
@@ -210,12 +210,12 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Sky=%d Interp=%d Zoom=%d ChatFont=%s",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Sky=%d SmoothMotion=%d Zoom=%d ChatFont=%s",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
         g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
         g_config.smoothSkyGradient ? 1 : 0,
-        g_config.motionInterpolation ? 1 : 0,
+        g_config.smoothMotion ? 1 : 0,
         g_config.enableZoom ? 1 : 0,
         chatFontStr.c_str());
     Log("Zoom keys (Keys.ini=%s): ZoomIn=0x%02X ZoomOut=0x%02X ZoomReset=0x%02X NumpadPlus=0x%02X NumpadMinus=0x%02X",

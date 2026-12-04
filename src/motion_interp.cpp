@@ -290,7 +290,7 @@ void ResetMotionInterpolator() {
 void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                                   void* const* worldCalls, int worldCount,
                                   NativeSceneRenderFn nativeRender) {
-    if (!GetConfig().motionInterpolation || !camera || worldCount <= 0) {
+    if (!GetConfig().smoothMotion || !camera || worldCount <= 0) {
         GetRenderer().SetWorldSubpixelOffset(0.0f, 0.0f);
         nativeRender(scene, display, camera);
         return;
@@ -322,7 +322,7 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
         g_prev = g_curr;
         if (!g_loggedOnce) {
             g_loggedOnce = true;
-            Log("MotionInterpolation active (50 Hz render-only interpolation, worldItems=%d)", worldCount);
+            Log("SmoothMotion active (50 Hz render-only interpolation, worldItems=%d)", worldCount);
         }
     } else if (tickMs != g_lastTickMs) {
         uint32_t dtMs = tickMs - g_lastTickMs;
