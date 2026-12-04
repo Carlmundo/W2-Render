@@ -11,14 +11,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(ddraw SHARED
     src/ddraw.def
     src/ddraw_proxy.cpp
+    src/config.h
     src/config.cpp
+    src/gl_loader.h
     src/gl_loader.cpp
+    src/sprite_loader.h
     src/sprite_loader.cpp
+    src/renderer.h
     src/renderer.cpp
+    src/gl_renderer.h
     src/gl_renderer.cpp
+    src/d3d9_renderer.h
+    src/d3d9_shaders.h
     src/d3d9_renderer.cpp
+    src/motion_interp.h
     src/motion_interp.cpp
+    src/hooks.h
     src/hooks.cpp
+    src/w2_abi.h
 )
 
 target_include_directories(ddraw PRIVATE src)

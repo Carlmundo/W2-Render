@@ -210,10 +210,11 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Interp=%d Zoom=%d ChatFont=%s",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Sky=%d Interp=%d Zoom=%d ChatFont=%s",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
         g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
+        g_config.smoothSkyGradient ? 1 : 0,
         g_config.motionInterpolation ? 1 : 0,
         g_config.enableZoom ? 1 : 0,
         chatFontStr.c_str());

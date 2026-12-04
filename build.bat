@@ -8,6 +8,6 @@ call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build
 if errorlevel 1 exit /b 1
 cmake -S "%~dp0." -B "%~dp0build" -G "Visual Studio 17 2022" -A Win32
 if errorlevel 1 exit /b 1
-cmake --build "%~dp0build" --config Release
+cmake --build "%~dp0build" --config Release --clean-first
 if errorlevel 1 exit /b 1
 echo Build succeeded: %~dp0build\Release\ddraw.dll
