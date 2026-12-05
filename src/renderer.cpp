@@ -16,6 +16,37 @@ bool g_timerPeriodSet = false;
 bool g_limiterBackground = false;
 using TimePeriodFn = UINT (WINAPI*)(UINT);
 TimePeriodFn g_timeEndPeriod = nullptr;
+HMODULE g_ownedWinmm = nullptr;
+bool g_powerThrottlingConfigured = false;
+
+// Local ABI definitions keep the DLL loadable with the Windows XP SDK/loader.
+struct PowerThrottlingState {
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+};
+using SetProcessInformationFn = BOOL (WINAPI*)(HANDLE, int, LPVOID, DWORD);
+constexpr int kProcessPowerThrottling = 4;
+constexpr ULONG kPowerThrottlingVersion = 1;
+constexpr ULONG kExecutionSpeed = 0x1;
+constexpr ULONG kIgnoreTimerResolution = 0x4;
+
+void DisableProcessPowerThrottling() {
+    HMODULE kernel = GetModuleHandleA("kernel32.dll");
+    auto setInfo = kernel ? reinterpret_cast<SetProcessInformationFn>(
+        GetProcAddress(kernel, "SetProcessInformation")) : nullptr;
+    if (!setInfo) return; // XP and older Windows versions.
+
+    PowerThrottlingState state = { kPowerThrottlingVersion,
+        kExecutionSpeed | kIgnoreTimerResolution, 0 };
+    if (!setInfo(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state))) {
+        // Older Windows 10 versions do not accept IGNORE_TIMER_RESOLUTION.
+        state.ControlMask = kExecutionSpeed;
+        if (!setInfo(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state))) {
+            Log("Unable to disable process power throttling (err=%lu)", GetLastError());
+        }
+    }
+}
 
 IRenderer* DefaultRendererForConfig() {
     if (GetConfig().rendererApi == RendererAPI::OpenGL ||
@@ -35,6 +66,7 @@ IRenderer& GetRenderer() {
 }
 
 bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight) {
+    InitializeFrameTiming();
     const RendererAPI pref = GetConfig().rendererApi;
 
     if (pref == RendererAPI::OpenGL ||
@@ -65,6 +97,40 @@ bool IsPresentationSuspended(HWND hwnd) {
     return hwnd && (IsIconic(hwnd) || !IsWindowVisible(hwnd) || GetForegroundWindow() != hwnd);
 }
 
+bool FramePresentationState::IsSuspended(HWND hwnd) {
+    if (!latched_) {
+        suspended_ = IsPresentationSuspended(hwnd);
+        latched_ = true;
+    }
+    return suspended_;
+}
+
+void InitializeFrameTiming() {
+    if (!g_powerThrottlingConfigured) {
+        DisableProcessPowerThrottling();
+        g_powerThrottlingConfigured = true;
+    }
+    if (g_timerPeriodSet) return;
+
+    HMODULE winmm = GetModuleHandleA("winmm.dll");
+    if (!winmm) {
+        winmm = LoadLibraryA("winmm.dll");
+        g_ownedWinmm = winmm;
+    }
+    if (winmm) {
+        auto beginFn = reinterpret_cast<TimePeriodFn>(GetProcAddress(winmm, "timeBeginPeriod"));
+        auto endFn = reinterpret_cast<TimePeriodFn>(GetProcAddress(winmm, "timeEndPeriod"));
+        if (beginFn && endFn && beginFn(1) == 0) {
+            g_timeEndPeriod = endFn;
+            g_timerPeriodSet = true;
+        }
+    }
+    if (!g_timerPeriodSet && g_ownedWinmm) {
+        FreeLibrary(g_ownedWinmm);
+        g_ownedWinmm = nullptr;
+    }
+}
+
 void WaitForFrameLimit(bool background) {
     // Presentation and the simulation/network pump share a thread. Leave ample
     // headroom above the 50 Hz simulation even with a low user-selected FPS cap.
@@ -81,16 +147,7 @@ void WaitForFrameLimit(bool background) {
     }
     if (g_qpcFreq.QuadPart <= 0) return;
 
-    if (!g_timerPeriodSet) {
-        HMODULE winmm = GetModuleHandleA("winmm.dll");
-        if (!winmm) winmm = LoadLibraryA("winmm.dll");
-        if (winmm) {
-            auto beginFn = reinterpret_cast<TimePeriodFn>(GetProcAddress(winmm, "timeBeginPeriod"));
-            g_timeEndPeriod = reinterpret_cast<TimePeriodFn>(GetProcAddress(winmm, "timeEndPeriod"));
-            if (beginFn) beginFn(1);
-        }
-        g_timerPeriodSet = true;
-    }
+    InitializeFrameTiming();
 
     const double frameTicks = static_cast<double>(g_qpcFreq.QuadPart) / static_cast<double>(limitFps);
     LARGE_INTEGER nowLi = {};
@@ -132,6 +189,10 @@ void ResetFrameLimiter() {
             g_timeEndPeriod = nullptr;
         }
         g_timerPeriodSet = false;
+    }
+    if (g_ownedWinmm) {
+        FreeLibrary(g_ownedWinmm);
+        g_ownedWinmm = nullptr;
     }
 }
 

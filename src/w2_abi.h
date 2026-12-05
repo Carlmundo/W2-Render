@@ -120,6 +120,7 @@ constexpr uintptr_t VA_CREATE_WND          = 0x0042BA00;
 constexpr uintptr_t VA_WNDPROC_WRAPPER     = 0x0042B9A0;
 constexpr uintptr_t VA_WNDPROC             = 0x0042B6A0;
 constexpr uintptr_t VA_INIT_GAME_DD_CALL   = 0x00433E9E;
+constexpr uintptr_t VA_GAME_TICK           = 0x00434730; // int __cdecl(), 5 = quit
 constexpr uintptr_t VA_RENDER_GAME         = 0x00434750;
 constexpr uintptr_t VA_DD_GAME_RENDER      = 0x00434830;
 constexpr uintptr_t VA_DD_GAME_RENDER_CALL = 0x004348B1;

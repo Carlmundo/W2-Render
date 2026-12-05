@@ -15,6 +15,19 @@ struct TrueColorBitmap {
     std::vector<uint8_t> rawIndices; // width * height raw local palette indices
 };
 
+bool IsPresentationSuspended(HWND hwnd);
+
+// Sample once per frame so drawing, presentation and pacing agree even if
+// focus changes between the first draw and Flip.
+class FramePresentationState {
+public:
+    bool IsSuspended(HWND hwnd);
+    void Reset() { latched_ = false; }
+private:
+    bool latched_ = false;
+    bool suspended_ = false;
+};
+
 class IRenderer {
 public:
     virtual ~IRenderer() = default;
@@ -84,13 +97,20 @@ public:
     virtual void DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColorIdx, int outlineColorIdx) = 0;
     virtual void DrawPolygon(const int* ptsFp, int count, int colorIdx) = 0;
 
-    // Frame presentation
-    virtual void Flip() = 0;
+    // Frame presentation; returns the completed frame's suspended state.
+    virtual bool Flip() = 0;
+
+protected:
+    bool IsFrameSuspended() { return framePresentation_.IsSuspended(GetHwnd()); }
+    void ResetFramePresentation() { framePresentation_.Reset(); }
+
+private:
+    FramePresentationState framePresentation_;
 };
 
 IRenderer& GetRenderer();
 bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight);
-bool IsPresentationSuspended(HWND hwnd);
+void InitializeFrameTiming();
 void WaitForFrameLimit(bool background = false);
 void ResetFrameLimiter();
 

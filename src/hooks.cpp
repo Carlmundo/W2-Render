@@ -133,6 +133,9 @@ constexpr int kGlobalEatLimit = 480;
 WNDPROC g_origWndProc = nullptr;
 bool g_cursorReleased = false;
 bool g_windowActive = true;
+constexpr UINT_PTR kModalPumpTimerId = 0x57325250; // "W2RP", separate from game timers
+HWND g_modalPumpWindow = nullptr;
+bool g_modalPumpBusy = false;
 float g_mouseAccumX = 0.0f;
 float g_mouseAccumY = 0.0f;
 int g_uiWheelRemainder = 0;
@@ -444,6 +447,30 @@ void UpdateWindowActivation(HWND hwnd, bool active) {
     }
 }
 
+void StopModalPump(HWND hwnd) {
+    if (hwnd && g_modalPumpWindow == hwnd) {
+        KillTimer(hwnd, kModalPumpTimerId);
+        g_modalPumpWindow = nullptr;
+    }
+}
+
+void PumpGameDuringWindowMove(HWND hwnd) {
+    // A timer can re-enter through messages dispatched by a game/renderer call.
+    if (g_modalPumpWindow != hwnd || g_modalPumpBusy || g_renderBusy || g_frameActive) return;
+    if (!*W2::PtrAt<int32_t>(W2::VA_GLOBAL_WND_READY) ||
+        *W2::PtrAt<int32_t>(W2::VA_GLOBAL_QUIT_FLAG) ||
+        !*W2::PtrAt<void*>(W2::VA_GLOBAL_GAME_PTR)) return;
+
+    g_modalPumpBusy = true;
+    using GameTickFn = int (__cdecl*)();
+    auto tick = reinterpret_cast<GameTickFn>(W2::ResolveVA(W2::VA_GAME_TICK));
+    int state = tick();
+    g_modalPumpBusy = false;
+    if (state == 5) {
+        *W2::PtrAt<int32_t>(W2::VA_GLOBAL_QUIT_FLAG) = 1;
+    }
+}
+
 // =========================================================================
 // Window Subclass Procedure (Mouse, Resize, Alt+Enter, Split Zoom Inputs)
 // =========================================================================
@@ -458,6 +485,39 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
         case WM_CLOSE:
             *W2::PtrAt<int32_t>(W2::VA_GLOBAL_QUIT_FLAG) = 1;
             return 0;
+
+        case WM_SYSCOMMAND:
+            // An Alt tap/aborted Alt+Tab must not enter DefWindowProc's modal
+            // keyboard menu loop, which blocks the main game/network pump.
+            if ((wParam & 0xFFF0) == SC_KEYMENU) return 0;
+            break;
+
+        case WM_ENTERSIZEMOVE:
+            KeepGameRunning();
+            if (!g_modalPumpWindow) {
+                if (SetTimer(hWnd, kModalPumpTimerId, 10, nullptr)) {
+                    g_modalPumpWindow = hWnd;
+                } else {
+                    Log("Unable to start window move/resize game timer (err=%lu)", GetLastError());
+                }
+            }
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == kModalPumpTimerId) {
+                PumpGameDuringWindowMove(hWnd);
+                return 0; // Also consume stale timer messages after KillTimer.
+            }
+            break;
+
+        case WM_EXITSIZEMOVE:
+            StopModalPump(hWnd);
+            KeepGameRunning();
+            return 0;
+
+        case WM_NCDESTROY:
+            StopModalPump(hWnd);
+            break;
 
         case WM_MOVE:
             // Hide WM_MOVE from Worms 2's WndProc so minimizing doesn't set
@@ -1703,6 +1763,8 @@ int __fastcall Hook_PaletteDestroy(void* self, void*, int palId) {
 }
 
 void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
+    HWND hWnd = W2::Field<HWND>(self, W2::OFF_DD_HWND);
+    StopModalPump(hWnd);
     for (int i = 1; i < 4; ++i) {
         GetRenderer().DestroyLandscape(i);
     }
@@ -1718,7 +1780,6 @@ void __fastcall Hook_DD_Display_Destroy(void* self, void*) {
         Hook_PaletteDestroy(self, nullptr, i);
     }
 
-    HWND hWnd = W2::Field<HWND>(self, W2::OFF_DD_HWND);
     if (hWnd && g_origWndProc) {
         SetWindowLongPtrA(hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
         g_origWndProc = nullptr;
@@ -1918,8 +1979,8 @@ int __fastcall Hook_SetPaletteEntry(void*, void*, int index, char r, char g, cha
 }
 
 void __fastcall Hook_Flip(void*, void*) {
-    GetRenderer().Flip();
-    WaitForFrameLimit(IsPresentationSuspended(GetRenderer().GetHwnd()));
+    const bool suspended = GetRenderer().Flip();
+    WaitForFrameLimit(suspended);
 }
 
 int __fastcall Hook_DrawFocus(void* self, void*, int xFp, int yFp) {

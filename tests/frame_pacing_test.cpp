@@ -8,6 +8,7 @@
 #include "../src/config.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace {
 double clockTicks = 0;
@@ -15,6 +16,12 @@ bool coarseTimer = false;
 unsigned sleepCalls = 0;
 DWORD largestSleep = 0;
 unsigned beginCalls = 0, endCalls = 0;
+unsigned beginAttempts = 0, moduleLoads = 0, moduleFrees = 0;
+bool powerApiAvailable = true, timerModuleLoaded = true, timerApiAvailable = true;
+bool timerBeginSucceeds = true;
+ULONG supportedPowerMask = 0x5;
+std::vector<ULONG> powerMasks;
+bool malformedPowerRequest = false;
 HWND foreground = reinterpret_cast<HWND>(1);
 bool minimized = false, visible = true;
 
@@ -29,11 +36,41 @@ void WINAPI TestSleep(DWORD ms) {
     if (ms > largestSleep) largestSleep = ms;
     clockTicks += ms ? (coarseTimer ? 15625 : ms * 1000) : 100;
 }
-UINT WINAPI TestBegin(UINT) { ++beginCalls; return 0; }
+UINT WINAPI TestBegin(UINT) {
+    ++beginAttempts;
+    if (!timerBeginSucceeds) return 1;
+    ++beginCalls;
+    return 0;
+}
 UINT WINAPI TestEnd(UINT) { ++endCalls; return 0; }
-HMODULE WINAPI TestModule(LPCSTR) { return reinterpret_cast<HMODULE>(1); }
+BOOL WINAPI TestPowerInfo(HANDLE process, int infoClass, LPVOID buffer, DWORD size) {
+    ULONG* state = static_cast<ULONG*>(buffer);
+    if (process != GetCurrentProcess() || infoClass != 4 || size != 3 * sizeof(ULONG) ||
+        state[0] != 1 || state[2] != 0) malformedPowerRequest = true;
+    powerMasks.push_back(state[1]);
+    return (state[1] & ~supportedPowerMask) == 0;
+}
+HMODULE WINAPI TestModule(LPCSTR name) {
+    return std::strcmp(name, "kernel32.dll") == 0 || timerModuleLoaded
+        ? reinterpret_cast<HMODULE>(1) : nullptr;
+}
+HMODULE WINAPI TestLoad(LPCSTR) {
+    ++moduleLoads;
+    timerModuleLoaded = true;
+    return reinterpret_cast<HMODULE>(1);
+}
+BOOL WINAPI TestFree(HMODULE) {
+    ++moduleFrees;
+    timerModuleLoaded = false;
+    return TRUE;
+}
 FARPROC WINAPI TestProc(HMODULE, LPCSTR name) {
-    return reinterpret_cast<FARPROC>(name[4] == 'B' ? TestBegin : TestEnd);
+    if (std::strcmp(name, "SetProcessInformation") == 0)
+        return powerApiAvailable ? reinterpret_cast<FARPROC>(TestPowerInfo) : nullptr;
+    if (!timerApiAvailable) return nullptr;
+    if (std::strcmp(name, "timeBeginPeriod") == 0) return reinterpret_cast<FARPROC>(TestBegin);
+    if (std::strcmp(name, "timeEndPeriod") == 0) return reinterpret_cast<FARPROC>(TestEnd);
+    return nullptr;
 }
 BOOL WINAPI TestIconic(HWND) { return minimized; }
 BOOL WINAPI TestVisible(HWND) { return visible; }
@@ -50,7 +87,8 @@ void Require(bool condition, const char* message) {
 #define QueryPerformanceCounter TestCounter
 #define Sleep TestSleep
 #define GetModuleHandleA TestModule
-#define LoadLibraryA TestModule
+#define LoadLibraryA TestLoad
+#define FreeLibrary TestFree
 #define GetProcAddress TestProc
 #define IsIconic TestIconic
 #define IsWindowVisible TestVisible
@@ -81,6 +119,64 @@ int main() {
     Require(IsPresentationSuspended(window), "hidden presentation");
     visible = true;
     Require(!IsPresentationSuspended(nullptr), "uninitialized window");
+
+    FramePresentationState frame;
+    Require(!frame.IsSuspended(window), "frame begins in foreground");
+    foreground = reinterpret_cast<HWND>(2);
+    Require(!frame.IsSuspended(window), "focus loss must not change the current frame's state");
+    frame.Reset();
+    Require(frame.IsSuspended(window), "next frame observes focus loss");
+    foreground = window;
+    Require(frame.IsSuspended(window), "focus regain must not partly render a suspended frame");
+    frame.Reset();
+    Require(!frame.IsSuspended(window), "next frame resumes immediately");
+    std::puts("PASS: frame-consistent suspension across focus changes");
+
+    powerApiAvailable = false;
+    DisableProcessPowerThrottling();
+    Require(powerMasks.empty(), "XP path must not call a missing power API");
+    powerApiAvailable = true;
+    DisableProcessPowerThrottling();
+    Require(powerMasks == std::vector<ULONG>{5}, "disable CPU and timer throttling together");
+    powerMasks.clear();
+    supportedPowerMask = 1;
+    DisableProcessPowerThrottling();
+    Require(powerMasks == std::vector<ULONG>({5, 1}), "older Windows retries execution-speed flag alone");
+    powerMasks.clear();
+    supportedPowerMask = 0;
+    DisableProcessPowerThrottling();
+    Require(powerMasks == std::vector<ULONG>({5, 1}), "unsupported power controls fail safely");
+    Require(!malformedPowerRequest, "power API struct, class and masks match the ABI");
+    supportedPowerMask = 5;
+    powerMasks.clear();
+    GetConfig().limitFps = 0;
+    InitializeFrameTiming();
+    unsigned beforeBegin = beginCalls;
+    InitializeFrameTiming();
+    Require(beginCalls == beforeBegin && beforeBegin == 1, "request timer resolution once even without an FPS cap");
+    Require(powerMasks == std::vector<ULONG>{5}, "power policy configured once per process");
+    ResetFrameLimiter();
+    Require(beginCalls == endCalls, "initial timer request is balanced");
+
+    // Failed requests must not be paired with timeEndPeriod, and a DLL loaded
+    // by the limiter must be freed on both failure and normal shutdown.
+    timerModuleLoaded = false;
+    timerBeginSucceeds = false;
+    InitializeFrameTiming();
+    ResetFrameLimiter();
+    Require(beginCalls == endCalls && moduleLoads == moduleFrees, "failed timer setup cleans up without ending a failed request");
+    timerBeginSucceeds = true;
+    timerApiAvailable = false;
+    unsigned beforeAttempts = beginAttempts;
+    InitializeFrameTiming();
+    ResetFrameLimiter();
+    Require(beginAttempts == beforeAttempts && moduleLoads == moduleFrees, "missing timer API is safe");
+    timerApiAvailable = true;
+    InitializeFrameTiming();
+    ResetFrameLimiter();
+    Require(beginCalls == endCalls && moduleLoads == moduleFrees, "owned timer DLL released after successful setup");
+    timerModuleLoaded = true;
+    std::puts("PASS: power policy, Windows 10 fallback, XP compatibility, timer initialization and cleanup");
 
     for (bool coarse : {false, true}) {
         for (int cap : {0, 25, 60, 144}) {

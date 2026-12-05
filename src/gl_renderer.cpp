@@ -508,6 +508,7 @@ int GLRenderer::AlignTexDim(int dim) const {
 
 bool GLRenderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
     if (initialized_) return true;
+    ResetFramePresentation();
 
     hwnd_ = hwnd;
     renderW_ = std::max(renderWidth, 160);
@@ -609,6 +610,7 @@ void GLRenderer::Shutdown() {
     trueColorBitmaps_.clear();
     cachedGradBmp_ = nullptr;
     initialized_ = false;
+    ResetFramePresentation();
     Log("OpenGL renderer shut down cleanly.");
 }
 
@@ -980,6 +982,7 @@ float GLRenderer::ComputeUIFocusY() const {
 }
 
 void GLRenderer::EnsureWaterExtensionDrawn() {
+    if (IsFrameSuspended()) return;
     if (waterExtensionDrawn_ || !initialized_ || !hdc_ || !hglrc_) return;
     int wph = GetWorldPresentHeight();
     if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
@@ -1047,7 +1050,7 @@ void GLRenderer::EnsureWaterExtensionDrawn() {
 }
 
 void GLRenderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
-    if (enabled) {
+    if (enabled && !IsFrameSuspended()) {
         if (worldFboActive_) {
             FlushWorldFbo();
         }
@@ -1152,6 +1155,7 @@ void GLRenderer::DestroyWorldFbo() {
 }
 
 void GLRenderer::BeginWorldFbo() {
+    if (IsFrameSuspended()) return;
     if (worldFboActive_ || worldFboFlushed_ || !ShouldUseWorldFbo()) return;
     if (!EnsureWorldFbo()) return;
 
@@ -1164,6 +1168,7 @@ void GLRenderer::BeginWorldFbo() {
 }
 
 void GLRenderer::FlushWorldFbo() {
+    if (IsFrameSuspended()) return;
     if (!worldFboActive_) return;
     worldFboActive_ = false;
     worldFboFlushed_ = true;
@@ -1232,6 +1237,7 @@ void GLRenderer::FlushWorldFbo() {
 }
 
 void GLRenderer::ClearBackbuffer() {
+    if (IsFrameSuspended()) return;
     if (!hdc_ || !hglrc_ || clientW_ <= 0 || clientH_ <= 0) return;
     wglMakeCurrent(hdc_, hglrc_);
     if (GL::BindFramebuffer) {
@@ -1249,9 +1255,10 @@ void GLRenderer::ClearBackbuffer() {
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
-void GLRenderer::EnsureFrameStarted() {
-    if (!needsFrameClear_) return;
-    ClearBackbuffer();
+bool GLRenderer::EnsureFrameStarted() {
+    if (!initialized_ || !hdc_ || !hglrc_ || IsFrameSuspended()) return false;
+    if (needsFrameClear_) ClearBackbuffer();
+    return true;
 }
 
 void GLRenderer::SetFocus(int x, int y) {
@@ -1350,6 +1357,9 @@ void GLRenderer::SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t 
                           (static_cast<uint32_t>(b) << 16) |
                           (static_cast<uint32_t>(g) << 8) |
                           static_cast<uint32_t>(r);
+    for (int i = 1; i < 4; ++i) {
+        if (lands_[i].img) lands_[i].dirtyAll = true;
+    }
 }
 
 void GLRenderer::SetFadeState(float fadeBlack, float flashWhite) {
@@ -1458,6 +1468,7 @@ bool GLRenderer::CreateLandscape(int landId, W2::BitmapImage* landImg) {
 }
 
 void GLRenderer::RefreshLandscapeIfDirty(int landId) {
+    if (IsFrameSuspended()) return;
     LandSlot& slot = lands_[landId];
     if (!slot.dirtyAll || !slot.img || !slot.img->pixels || !slot.tex) return;
     slot.dirtyAll = false;
@@ -1467,6 +1478,10 @@ void GLRenderer::RefreshLandscapeIfDirty(int landId) {
 void GLRenderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
     if (!initialized_ || landId < 1 || landId >= 4) return;
     LandSlot& slot = lands_[landId];
+    if (IsFrameSuspended()) {
+        slot.dirtyAll = true;
+        return;
+    }
     if (!slot.img || !slot.img->pixels || !slot.tex) return;
 
     x0 = std::clamp(x0, 0, slot.width);
@@ -1515,7 +1530,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
                                   bool physicalSpace, bool customScissor,
                                   float clampW, float clampH) {
     if (!initialized_ || !tex || presentW_ <= 0 || presentH_ <= 0) return;
-    EnsureFrameStarted();
+    if (!EnsureFrameStarted()) return;
 
     if (physicalSpace) {
         if (worldFboActive_) FlushWorldFbo();
@@ -1643,7 +1658,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
 void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
                                     bool physicalSpace, bool customScissor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
-    EnsureFrameStarted();
+    if (!EnsureFrameStarted()) return;
 
     if (physicalSpace) {
         if (worldFboActive_) FlushWorldFbo();
@@ -1739,6 +1754,7 @@ void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int c
 }
 
 void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     int spriteId = spriteIdAndFlags & 0xFFFF;
     if (spriteId < 1 || spriteId >= 1024 || !sprites_[spriteId]) return;
@@ -1837,6 +1853,7 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
 
 void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
                             int sx0, int sy0, int sx1, int sy1, int flags) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
 
     int w = sx1 - sx0;
@@ -1934,8 +1951,9 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 }
 
 void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int chatLineHeight, float uiScaleX, float uiScaleY) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
-    EnsureFrameStarted();
+    if (!EnsureFrameStarted()) return;
     if (worldFboActive_) FlushWorldFbo();
     int bw = img->width;
     int bh = img->height;
@@ -2060,6 +2078,7 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int cha
 }
 
 void GLRenderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || height <= 0) return;
     int landId = landIdAndFlags & 0xFFFF;
     if (landId < 1 || landId >= 4) return;
@@ -2091,6 +2110,7 @@ void GLRenderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags)
 }
 
 void GLRenderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !gradImg || !gradImg->pixels) return;
     int gw = gradImg->width;
     int gh = gradImg->height;
@@ -2179,6 +2199,7 @@ void GLRenderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
 }
 
 void GLRenderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     int rx0 = focusX_ + x1;
     int ry0 = focusY_ + y1;
@@ -2225,6 +2246,7 @@ void GLRenderer::DrawThickLineSegment(float x1, float y1, float x2, float y2, fl
 }
 
 void GLRenderer::DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     float fx1 = static_cast<float>(focusX_) + static_cast<float>(x1Fp) / 65536.0f + 0.5f;
     float fy1 = static_cast<float>(focusY_) + static_cast<float>(y1Fp) / 65536.0f + 0.5f;
@@ -2234,6 +2256,7 @@ void GLRenderer::DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int colo
 }
 
 void GLRenderer::DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColorIdx, int outlineColorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     float fx1 = static_cast<float>(focusX_) + static_cast<float>(x1Fp) / 65536.0f + 0.5f;
     float fy1 = static_cast<float>(focusY_) + static_cast<float>(y1Fp) / 65536.0f + 0.5f;
@@ -2245,6 +2268,7 @@ void GLRenderer::DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int in
 }
 
 void GLRenderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !ptsFp || count < 3) return;
     std::vector<float> verts;
     verts.reserve(static_cast<size_t>(count - 2) * 6);
@@ -2262,17 +2286,13 @@ void GLRenderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
     DrawSolidTriangles(verts.data(), static_cast<int>(verts.size() / 2), colorIdx);
 }
 
-void GLRenderer::Flip() {
-    if (!initialized_ || !hdc_ || !hglrc_) return;
-    wglMakeCurrent(hdc_, hglrc_);
-
-    FlushWorldFbo();
-    EnsureWaterExtensionDrawn();
-    if (!IsPresentationSuspended(hwnd_)) {
+bool GLRenderer::Flip() {
+    const bool suspended = IsFrameSuspended();
+    if (initialized_ && hdc_ && hglrc_ && !suspended) {
+        wglMakeCurrent(hdc_, hglrc_);
+        FlushWorldFbo();
+        EnsureWaterExtensionDrawn();
         SwapBuffers(hdc_);
-    } else {
-        // Submit rendering without entering a potentially throttled buffer swap.
-        glFlush();
     }
     worldFboActive_ = false;
     worldFboFlushed_ = false;
@@ -2280,6 +2300,8 @@ void GLRenderer::Flip() {
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
     needsFrameClear_ = true;
+    ResetFramePresentation();
+    return suspended;
 }
 
 } // namespace W2Render

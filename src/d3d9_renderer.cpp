@@ -73,6 +73,7 @@ D3DTEXTUREFILTERTYPE D3D9Renderer::GetTextureFilterD3D() const {
 
 bool D3D9Renderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
     if (initialized_) return true;
+    ResetFramePresentation();
 
     hwnd_ = hwnd;
     renderW_ = std::max(renderWidth, 160);
@@ -167,6 +168,7 @@ void D3D9Renderer::Shutdown() {
     trueColorBitmaps_.clear();
     cachedGradBmp_ = nullptr;
     initialized_ = false;
+    ResetFramePresentation();
     Log("Direct3D 9 renderer shut down cleanly.");
 }
 
@@ -559,6 +561,7 @@ float D3D9Renderer::ComputeUIFocusY() const {
 }
 
 void D3D9Renderer::EnsureWaterExtensionDrawn() {
+    if (IsFrameSuspended()) return;
     if (waterExtensionDrawn_ || !initialized_ || !device_) return;
     int wph = GetWorldPresentHeight();
     if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
@@ -618,7 +621,7 @@ void D3D9Renderer::EnsureWaterExtensionDrawn() {
 }
 
 void D3D9Renderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
-    if (enabled) {
+    if (enabled && !IsFrameSuspended()) {
         if (worldRtActive_) {
             FlushWorldRt();
         }
@@ -710,6 +713,7 @@ void D3D9Renderer::DestroyWorldRt() {
 }
 
 void D3D9Renderer::BeginWorldRt() {
+    if (IsFrameSuspended()) return;
     if (worldRtActive_ || worldRtFlushed_ || !ShouldUseWorldRt()) return;
     if (!EnsureWorldRt() || !backbufferSurf_) return;
 
@@ -722,6 +726,7 @@ void D3D9Renderer::BeginWorldRt() {
 }
 
 void D3D9Renderer::FlushWorldRt() {
+    if (IsFrameSuspended()) return;
     if (!worldRtActive_) return;
     worldRtActive_ = false;
     worldRtFlushed_ = true;
@@ -786,6 +791,7 @@ void D3D9Renderer::FlushWorldRt() {
 }
 
 void D3D9Renderer::ClearBackbuffer() {
+    if (IsFrameSuspended()) return;
     if (!device_ || !backbufferSurf_ || clientW_ <= 0 || clientH_ <= 0) return;
     device_->SetRenderTarget(0, backbufferSurf_);
     worldRtActive_ = false;
@@ -801,7 +807,7 @@ void D3D9Renderer::ClearBackbuffer() {
 }
 
 bool D3D9Renderer::EnsureFrameStarted() {
-    if (!initialized_ || !device_) return false;
+    if (!initialized_ || !device_ || IsFrameSuspended()) return false;
 
     if (deviceLost_) {
         HRESULT hr = isEx_ ? S_OK : device_->TestCooperativeLevel();
@@ -916,6 +922,9 @@ void D3D9Renderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalet
 void D3D9Renderer::SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index <= 0 || index >= 256) return;
     basePalette_[index] = D3DCOLOR_ARGB(0xFF, r, g, b);
+    for (int i = 1; i < 4; ++i) {
+        if (lands_[i].img) lands_[i].dirtyAll = true;
+    }
 }
 
 void D3D9Renderer::SetFadeState(float fadeBlack, float flashWhite) {
@@ -1077,6 +1086,7 @@ bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* landImg) {
 }
 
 void D3D9Renderer::RefreshLandscapeIfDirty(int landId) {
+    if (IsFrameSuspended()) return;
     LandSlot& slot = lands_[landId];
     if (!slot.dirtyAll || !slot.img || !slot.img->pixels || !device_) return;
     if (!slot.sysTex) {
@@ -1095,6 +1105,10 @@ void D3D9Renderer::RefreshLandscapeIfDirty(int landId) {
 void D3D9Renderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
     if (!initialized_ || !device_ || landId < 1 || landId >= 4) return;
     LandSlot& slot = lands_[landId];
+    if (IsFrameSuspended()) {
+        slot.dirtyAll = true;
+        return;
+    }
     if (!slot.img || !slot.img->pixels || !slot.sysTex || !slot.tex) return;
 
     x0 = std::clamp(x0, 0, slot.width);
@@ -1407,6 +1421,7 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
 }
 
 void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     int spriteId = spriteIdAndFlags & 0xFFFF;
     if (spriteId < 1 || spriteId >= 1024 || !sprites_[spriteId]) return;
@@ -1503,6 +1518,7 @@ void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameF
 
 void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
                               int sx0, int sy0, int sx1, int sy1, int flags) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !device_ || !img || !img->pixels || img->bitDepth != 8) return;
 
     int w = sx1 - sx0;
@@ -1605,6 +1621,7 @@ void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
 }
 
 void D3D9Renderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int chatLineHeight, float uiScaleX, float uiScaleY) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !device_ || !img || !img->pixels || img->bitDepth != 8) return;
     if (!EnsureFrameStarted()) return;
     if (worldRtActive_) FlushWorldRt();
@@ -1735,6 +1752,7 @@ void D3D9Renderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int c
 }
 
 void D3D9Renderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlags) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || height <= 0) return;
     int landId = landIdAndFlags & 0xFFFF;
     if (landId < 1 || landId >= 4) return;
@@ -1767,6 +1785,7 @@ void D3D9Renderer::DrawLandscape(int xFp, int yFp, int height, int landIdAndFlag
 }
 
 void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !gradImg || !gradImg->pixels) return;
     int gw = gradImg->width;
     int gh = gradImg->height;
@@ -1850,6 +1869,7 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
 }
 
 void D3D9Renderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     int rx0 = focusX_ + x1;
     int ry0 = focusY_ + y1;
@@ -1895,6 +1915,7 @@ void D3D9Renderer::DrawThickLineSegment(float x1, float y1, float x2, float y2, 
 }
 
 void D3D9Renderer::DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     float fx1 = static_cast<float>(focusX_) + static_cast<float>(x1Fp) / 65536.0f + 0.5f;
     float fy1 = static_cast<float>(focusY_) + static_cast<float>(y1Fp) / 65536.0f + 0.5f;
@@ -1904,6 +1925,7 @@ void D3D9Renderer::DrawLineSingle(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int co
 }
 
 void D3D9Renderer::DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int innerColorIdx, int outlineColorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_) return;
     float fx1 = static_cast<float>(focusX_) + static_cast<float>(x1Fp) / 65536.0f + 0.5f;
     float fy1 = static_cast<float>(focusY_) + static_cast<float>(y1Fp) / 65536.0f + 0.5f;
@@ -1914,6 +1936,7 @@ void D3D9Renderer::DrawLineOutlined(int x1Fp, int y1Fp, int x2Fp, int y2Fp, int 
 }
 
 void D3D9Renderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
+    if (IsFrameSuspended()) return;
     if (!initialized_ || !ptsFp || count < 3) return;
     std::vector<float> verts;
     verts.reserve(static_cast<size_t>(count - 2) * 6);
@@ -1931,20 +1954,21 @@ void D3D9Renderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
     DrawSolidTriangles(verts.data(), static_cast<int>(verts.size() / 2), colorIdx);
 }
 
-void D3D9Renderer::Flip() {
-    if (!initialized_ || !device_) return;
+bool D3D9Renderer::Flip() {
+    const bool suspended = IsFrameSuspended();
+    if (initialized_ && device_ && !suspended) {
+        FlushWorldRt();
+        EnsureWaterExtensionDrawn();
+    }
 
-    FlushWorldRt();
-    EnsureWaterExtensionDrawn();
-
-    if (inScene_) {
+    if (inScene_ && device_) {
         device_->EndScene();
         inScene_ = false;
     }
 
     // A driver may throttle presentation in the background below the game's
     // simulation rate. Keep pumping the game without waiting for presentation.
-    if (!deviceLost_ && !IsPresentationSuspended(hwnd_)) {
+    if (initialized_ && device_ && !deviceLost_ && !suspended) {
         HRESULT hr = device_->Present(nullptr, nullptr, nullptr, nullptr);
         if (hr == D3DERR_DEVICELOST) {
             deviceLost_ = true;
@@ -1957,6 +1981,8 @@ void D3D9Renderer::Flip() {
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
     needsFrameClear_ = true;
+    ResetFramePresentation();
+    return suspended;
 }
 
 } // namespace W2Render

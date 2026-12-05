@@ -84,7 +84,7 @@ public:
     void DrawPolygon(const int* ptsFp, int count, int colorIdx) override;
 
     // Frame presentation
-    void Flip() override;
+    bool Flip() override;
 
 private:
     D3D9Renderer() = default;

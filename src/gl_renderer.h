@@ -92,7 +92,7 @@ public:
     void DrawPolygon(const int* ptsFp, int count, int colorIdx) override;
 
     // Frame presentation
-    void Flip() override;
+    bool Flip() override;
 
 private:
     GLRenderer() = default;
@@ -105,7 +105,7 @@ private:
     void ApplyWindowStyle(DisplayMode mode);
     void UpdatePresentRect();
     void ClearBackbuffer();
-    void EnsureFrameStarted();
+    bool EnsureFrameStarted();
     void ApplyScissor();
     void ApplyPhysicalScissor(int px0, int py0, int px1, int py1);
 
