@@ -90,7 +90,8 @@ public:
 
 IRenderer& GetRenderer();
 bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight);
-void WaitForFrameLimit();
+bool IsPresentationSuspended(HWND hwnd);
+void WaitForFrameLimit(bool background = false);
 void ResetFrameLimiter();
 
 } // namespace W2Render

@@ -24,6 +24,7 @@ PFNGLDISABLEPROC                         p_glDisable = nullptr;
 PFNGLDRAWARRAYSPROC                      p_glDrawArrays = nullptr;
 PFNGLENABLEPROC                          p_glEnable = nullptr;
 PFNGLENDPROC                             p_glEnd = nullptr;
+PFNGLFLUSHPROC                           p_glFlush = nullptr;
 PFNGLGENTEXTURESPROC                     p_glGenTextures = nullptr;
 PFNGLGETSTRINGPROC                       p_glGetString = nullptr;
 PFNGLLOADIDENTITYPROC                    p_glLoadIdentity = nullptr;
@@ -111,6 +112,7 @@ bool LoadOpengl32() {
     LOAD_GL11(p_glDrawArrays,      PFNGLDRAWARRAYSPROC,      "glDrawArrays");
     LOAD_GL11(p_glEnable,          PFNGLENABLEPROC,          "glEnable");
     LOAD_GL11(p_glEnd,             PFNGLENDPROC,             "glEnd");
+    LOAD_GL11(p_glFlush,           PFNGLFLUSHPROC,           "glFlush");
     LOAD_GL11(p_glGenTextures,     PFNGLGENTEXTURESPROC,     "glGenTextures");
     LOAD_GL11(p_glGetString,       PFNGLGETSTRINGPROC,       "glGetString");
     LOAD_GL11(p_glLoadIdentity,    PFNGLLOADIDENTITYPROC,    "glLoadIdentity");

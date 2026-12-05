@@ -68,6 +68,7 @@ using PFNGLDISABLEPROC = void (APIENTRYP)(GLenum);
 using PFNGLDRAWARRAYSPROC = void (APIENTRYP)(GLenum, GLint, GLsizei);
 using PFNGLENABLEPROC = void (APIENTRYP)(GLenum);
 using PFNGLENDPROC = void (APIENTRYP)(void);
+using PFNGLFLUSHPROC = void (APIENTRYP)(void);
 using PFNGLGENTEXTURESPROC = void (APIENTRYP)(GLsizei, GLuint*);
 using PFNGLGETSTRINGPROC = const GLubyte* (APIENTRYP)(GLenum);
 using PFNGLLOADIDENTITYPROC = void (APIENTRYP)(void);
@@ -145,6 +146,7 @@ extern PFNGLDISABLEPROC                         p_glDisable;
 extern PFNGLDRAWARRAYSPROC                      p_glDrawArrays;
 extern PFNGLENABLEPROC                          p_glEnable;
 extern PFNGLENDPROC                             p_glEnd;
+extern PFNGLFLUSHPROC                           p_glFlush;
 extern PFNGLGENTEXTURESPROC                     p_glGenTextures;
 extern PFNGLGETSTRINGPROC                       p_glGetString;
 extern PFNGLLOADIDENTITYPROC                    p_glLoadIdentity;
@@ -228,6 +230,7 @@ void LoadOptionalSwapInterval();
 #define glDrawArrays      GL::p_glDrawArrays
 #define glEnable          GL::p_glEnable
 #define glEnd             GL::p_glEnd
+#define glFlush           GL::p_glFlush
 #define glGenTextures     GL::p_glGenTextures
 #define glGetString       GL::p_glGetString
 #define glLoadIdentity    GL::p_glLoadIdentity

@@ -428,6 +428,22 @@ void SetCursorCaptured(HWND hwnd, bool capture) {
     }
 }
 
+void KeepGameRunning() {
+    *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = 1;
+    *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
+}
+
+void UpdateWindowActivation(HWND hwnd, bool active) {
+    g_windowActive = active;
+    KeepGameRunning();
+    if (active && !g_cursorReleased) {
+        while (ShowCursor(FALSE) >= 0) {}
+        RecenterCursorInClient(hwnd);
+    } else if (!active) {
+        while (ShowCursor(TRUE) < 0) {}
+    }
+}
+
 // =========================================================================
 // Window Subclass Procedure (Mouse, Resize, Alt+Enter, Split Zoom Inputs)
 // =========================================================================
@@ -446,11 +462,12 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
         case WM_MOVE:
             // Hide WM_MOVE from Worms 2's WndProc so minimizing doesn't set
             // VA_GLOBAL_IS_MINIMIZED=1 and stall the game/network loop.
+            KeepGameRunning();
             return DefWindowProcA(hWnd, msg, wParam, lParam);
 
         case WM_SIZE: {
+            KeepGameRunning();
             if (wParam != SIZE_MINIMIZED) {
-                *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
                 int cw = LOWORD(lParam);
                 int ch = HIWORD(lParam);
                 GetRenderer().OnWindowResized(cw, ch);
@@ -462,41 +479,28 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
         }
 
         case WM_ACTIVATE:
+            UpdateWindowActivation(hWnd, LOWORD(wParam) != WA_INACTIVE);
+            return DefWindowProcA(hWnd, msg, wParam, lParam);
+
         case WM_NCACTIVATE:
             // Hide activation messages from Worms 2's WndProc to prevent Alt+Tab issues.
+            KeepGameRunning();
             return DefWindowProcA(hWnd, msg, wParam, lParam);
 
         case WM_ACTIVATEAPP: {
-            bool active = (wParam != 0);
-            g_windowActive = active;
             // Always keep Worms 2 believing the app is active & unminimized so it keeps
             // running its render/network loop and doesn't time out in online games on Alt+Tab.
-            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = 1;
-            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
-            if (active) {
-                if (!g_cursorReleased) {
-                    while (ShowCursor(FALSE) >= 0) {}
-                    RecenterCursorInClient(hWnd);
-                }
-            } else {
-                while (ShowCursor(TRUE) < 0) {}
-            }
+            UpdateWindowActivation(hWnd, wParam != 0);
             return DefWindowProcA(hWnd, msg, wParam, lParam);
         }
 
         case WM_SETFOCUS:
-            g_windowActive = true;
-            *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = 1;
-            if (!g_cursorReleased) {
-                while (ShowCursor(FALSE) >= 0) {}
-                RecenterCursorInClient(hWnd);
-            }
-            break;
+            UpdateWindowActivation(hWnd, true);
+            return DefWindowProcA(hWnd, msg, wParam, lParam);
 
         case WM_KILLFOCUS:
-            g_windowActive = false;
-            while (ShowCursor(TRUE) < 0) {}
-            break;
+            UpdateWindowActivation(hWnd, false);
+            return DefWindowProcA(hWnd, msg, wParam, lParam);
 
         case WM_SETCURSOR:
             if (LOWORD(lParam) == HTCLIENT && g_windowActive && !g_cursorReleased) {
@@ -1678,8 +1682,7 @@ void* __fastcall Hook_DD_Display_Ctor(void* self, void*, HINSTANCE /*hInstance*/
 
     // Center mouse cleanly in the window client area
     g_windowActive = true;
-    *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_ACTIVE) = 1;
-    *W2::PtrAt<int32_t>(W2::VA_GLOBAL_IS_MINIMIZED) = 0;
+    KeepGameRunning();
     SetCursorCaptured(hWnd, true);
 
     Log("DD_Display constructed with %s backend: Base=%dx%d",
@@ -1916,7 +1919,7 @@ int __fastcall Hook_SetPaletteEntry(void*, void*, int index, char r, char g, cha
 
 void __fastcall Hook_Flip(void*, void*) {
     GetRenderer().Flip();
-    WaitForFrameLimit();
+    WaitForFrameLimit(IsPresentationSuspended(GetRenderer().GetHwnd()));
 }
 
 int __fastcall Hook_DrawFocus(void* self, void*, int xFp, int yFp) {

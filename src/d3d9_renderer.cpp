@@ -1942,15 +1942,12 @@ void D3D9Renderer::Flip() {
         inScene_ = false;
     }
 
-    if (!deviceLost_) {
+    // A driver may throttle presentation in the background below the game's
+    // simulation rate. Keep pumping the game without waiting for presentation.
+    if (!deviceLost_ && !IsPresentationSuspended(hwnd_)) {
         HRESULT hr = device_->Present(nullptr, nullptr, nullptr, nullptr);
         if (hr == D3DERR_DEVICELOST) {
             deviceLost_ = true;
-        } else if (GetConfig().limitFps == 0 &&
-                   (hr == static_cast<HRESULT>(0x08760868L) /* S_PRESENT_OCCLUDED */ ||
-                    (hwnd_ && IsIconic(hwnd_)))) {
-            // Pace background loop (~60 Hz > 50 Hz W2 tick) when minimized/occluded so VSync doesn't spin CPU
-            Sleep(16);
         }
     }
 

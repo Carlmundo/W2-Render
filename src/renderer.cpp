@@ -13,6 +13,7 @@ LARGE_INTEGER g_qpcFreq = {};
 bool g_qpcInit = false;
 double g_nextFrameTicks = 0.0;
 bool g_timerPeriodSet = false;
+bool g_limiterBackground = false;
 using TimePeriodFn = UINT (WINAPI*)(UINT);
 TimePeriodFn g_timeEndPeriod = nullptr;
 
@@ -58,8 +59,20 @@ bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight) {
     return GLRenderer::Instance().Initialize(hwnd, renderWidth, renderHeight);
 }
 
-void WaitForFrameLimit() {
-    const int limitFps = GetConfig().limitFps;
+bool IsPresentationSuspended(HWND hwnd) {
+    // The game's active/minimized flags are deliberately kept clear of focus
+    // changes. Use the actual window state when deciding whether to present.
+    return hwnd && (IsIconic(hwnd) || !IsWindowVisible(hwnd) || GetForegroundWindow() != hwnd);
+}
+
+void WaitForFrameLimit(bool background) {
+    // Presentation and the simulation/network pump share a thread. Leave ample
+    // headroom above the 50 Hz simulation even with a low user-selected FPS cap.
+    const int limitFps = background ? 100 : GetConfig().limitFps;
+    if (background != g_limiterBackground) {
+        g_nextFrameTicks = 0.0;
+        g_limiterBackground = background;
+    }
     if (limitFps <= 0) return;
 
     if (!g_qpcInit) {
@@ -92,7 +105,9 @@ void WaitForFrameLimit() {
     while (now < g_nextFrameTicks) {
         double remMs = ((g_nextFrameTicks - now) * 1000.0) / static_cast<double>(g_qpcFreq.QuadPart);
         if (remMs > 2.0) {
-            Sleep(static_cast<DWORD>(remMs - 1.5));
+            // Windows can lower timer resolution for an occluded process. A
+            // fixed Sleep(16) can then exceed the entire 20 ms simulation tick.
+            Sleep(background ? 1 : static_cast<DWORD>(remMs - 1.5));
         } else if (remMs > 0.25) {
             Sleep(0);
         } else {
@@ -110,6 +125,7 @@ void WaitForFrameLimit() {
 
 void ResetFrameLimiter() {
     g_nextFrameTicks = 0.0;
+    g_limiterBackground = false;
     if (g_timerPeriodSet) {
         if (g_timeEndPeriod) {
             g_timeEndPeriod(1);
