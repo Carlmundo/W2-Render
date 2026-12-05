@@ -1,7 +1,43 @@
+#define GL_LOADER_IMPL
 #include "gl_loader.h"
 #include "config.h"
 
 namespace GL {
+
+static HMODULE g_opengl32Dll = nullptr;
+static bool g_opengl32Loaded = false;
+
+PFNWGLCREATECONTEXTPROC                  p_wglCreateContext = nullptr;
+PFNWGLDELETECONTEXTPROC                  p_wglDeleteContext = nullptr;
+PFNWGLMAKECURRENTPROC                    p_wglMakeCurrent = nullptr;
+PFNWGLGETPROCADDRESSPROC                 p_wglGetProcAddress = nullptr;
+
+PFNGLALPHAFUNCPROC                       p_glAlphaFunc = nullptr;
+PFNGLBEGINPROC                           p_glBegin = nullptr;
+PFNGLBINDTEXTUREPROC                     p_glBindTexture = nullptr;
+PFNGLBLENDFUNCPROC                       p_glBlendFunc = nullptr;
+PFNGLCLEARPROC                           p_glClear = nullptr;
+PFNGLCLEARCOLORPROC                      p_glClearColor = nullptr;
+PFNGLCOLOR4FPROC                         p_glColor4f = nullptr;
+PFNGLDELETETEXTURESPROC                  p_glDeleteTextures = nullptr;
+PFNGLDISABLEPROC                         p_glDisable = nullptr;
+PFNGLDRAWARRAYSPROC                      p_glDrawArrays = nullptr;
+PFNGLENABLEPROC                          p_glEnable = nullptr;
+PFNGLENDPROC                             p_glEnd = nullptr;
+PFNGLGENTEXTURESPROC                     p_glGenTextures = nullptr;
+PFNGLGETSTRINGPROC                       p_glGetString = nullptr;
+PFNGLLOADIDENTITYPROC                    p_glLoadIdentity = nullptr;
+PFNGLMATRIXMODEPROC                      p_glMatrixMode = nullptr;
+PFNGLORTHOPROC                           p_glOrtho = nullptr;
+PFNGLPIXELSTOREIPROC                     p_glPixelStorei = nullptr;
+PFNGLSCISSORPROC                         p_glScissor = nullptr;
+PFNGLTEXCOORD2FPROC                      p_glTexCoord2f = nullptr;
+PFNGLTEXENVIPROC                         p_glTexEnvi = nullptr;
+PFNGLTEXIMAGE2DPROC                      p_glTexImage2D = nullptr;
+PFNGLTEXPARAMETERIPROC                   p_glTexParameteri = nullptr;
+PFNGLTEXSUBIMAGE2DPROC                   p_glTexSubImage2D = nullptr;
+PFNGLVERTEX2FPROC                        p_glVertex2f = nullptr;
+PFNGLVIEWPORTPROC                        p_glViewport = nullptr;
 
 PFNWGLCHOOSEPIXELFORMATARBPROC           wglChoosePixelFormatARB = nullptr;
 PFNWGLCREATECONTEXTATTRIBSARBPROC        wglCreateContextAttribsARB = nullptr;
@@ -44,12 +80,64 @@ PFNGLBINDFRAMEBUFFERPROC                 BindFramebuffer = nullptr;
 PFNGLFRAMEBUFFERTEXTURE2DPROC            FramebufferTexture2D = nullptr;
 PFNGLCHECKFRAMEBUFFERSTATUSPROC          CheckFramebufferStatus = nullptr;
 
+bool LoadOpengl32() {
+    if (g_opengl32Loaded) return true;
+    if (!g_opengl32Dll) {
+        g_opengl32Dll = LoadLibraryA("opengl32.dll");
+        if (!g_opengl32Dll) {
+            W2Render::Log("Failed to load opengl32.dll (err=%lu)", GetLastError());
+            return false;
+        }
+    }
+
+#define LOAD_GL11(var, type, name) \
+    var = reinterpret_cast<type>(GetProcAddress(g_opengl32Dll, name)); \
+    if (!var) { W2Render::Log("Missing opengl32.dll export: %s", name); return false; }
+
+    LOAD_GL11(p_wglCreateContext,  PFNWGLCREATECONTEXTPROC,  "wglCreateContext");
+    LOAD_GL11(p_wglDeleteContext,  PFNWGLDELETECONTEXTPROC,  "wglDeleteContext");
+    LOAD_GL11(p_wglMakeCurrent,    PFNWGLMAKECURRENTPROC,    "wglMakeCurrent");
+    LOAD_GL11(p_wglGetProcAddress, PFNWGLGETPROCADDRESSPROC, "wglGetProcAddress");
+
+    LOAD_GL11(p_glAlphaFunc,       PFNGLALPHAFUNCPROC,       "glAlphaFunc");
+    LOAD_GL11(p_glBegin,           PFNGLBEGINPROC,           "glBegin");
+    LOAD_GL11(p_glBindTexture,     PFNGLBINDTEXTUREPROC,     "glBindTexture");
+    LOAD_GL11(p_glBlendFunc,       PFNGLBLENDFUNCPROC,       "glBlendFunc");
+    LOAD_GL11(p_glClear,           PFNGLCLEARPROC,           "glClear");
+    LOAD_GL11(p_glClearColor,      PFNGLCLEARCOLORPROC,      "glClearColor");
+    LOAD_GL11(p_glColor4f,         PFNGLCOLOR4FPROC,         "glColor4f");
+    LOAD_GL11(p_glDeleteTextures,  PFNGLDELETETEXTURESPROC,  "glDeleteTextures");
+    LOAD_GL11(p_glDisable,         PFNGLDISABLEPROC,         "glDisable");
+    LOAD_GL11(p_glDrawArrays,      PFNGLDRAWARRAYSPROC,      "glDrawArrays");
+    LOAD_GL11(p_glEnable,          PFNGLENABLEPROC,          "glEnable");
+    LOAD_GL11(p_glEnd,             PFNGLENDPROC,             "glEnd");
+    LOAD_GL11(p_glGenTextures,     PFNGLGENTEXTURESPROC,     "glGenTextures");
+    LOAD_GL11(p_glGetString,       PFNGLGETSTRINGPROC,       "glGetString");
+    LOAD_GL11(p_glLoadIdentity,    PFNGLLOADIDENTITYPROC,    "glLoadIdentity");
+    LOAD_GL11(p_glMatrixMode,      PFNGLMATRIXMODEPROC,      "glMatrixMode");
+    LOAD_GL11(p_glOrtho,           PFNGLORTHOPROC,           "glOrtho");
+    LOAD_GL11(p_glPixelStorei,     PFNGLPIXELSTOREIPROC,     "glPixelStorei");
+    LOAD_GL11(p_glScissor,         PFNGLSCISSORPROC,         "glScissor");
+    LOAD_GL11(p_glTexCoord2f,      PFNGLTEXCOORD2FPROC,      "glTexCoord2f");
+    LOAD_GL11(p_glTexEnvi,         PFNGLTEXENVIPROC,         "glTexEnvi");
+    LOAD_GL11(p_glTexImage2D,      PFNGLTEXIMAGE2DPROC,      "glTexImage2D");
+    LOAD_GL11(p_glTexParameteri,   PFNGLTEXPARAMETERIPROC,   "glTexParameteri");
+    LOAD_GL11(p_glTexSubImage2D,   PFNGLTEXSUBIMAGE2DPROC,   "glTexSubImage2D");
+    LOAD_GL11(p_glVertex2f,        PFNGLVERTEX2FPROC,        "glVertex2f");
+    LOAD_GL11(p_glViewport,        PFNGLVIEWPORTPROC,        "glViewport");
+
+#undef LOAD_GL11
+
+    g_opengl32Loaded = true;
+    return true;
+}
+
 static void* GetAnyGLFunc(const char* name) {
-    void* p = reinterpret_cast<void*>(wglGetProcAddress(name));
+    void* p = p_wglGetProcAddress ? reinterpret_cast<void*>(p_wglGetProcAddress(name)) : nullptr;
     if (p == nullptr || p == reinterpret_cast<void*>(1) ||
         p == reinterpret_cast<void*>(2) || p == reinterpret_cast<void*>(3) ||
         p == reinterpret_cast<void*>(-1)) {
-        HMODULE mod = GetModuleHandleA("opengl32.dll");
+        HMODULE mod = g_opengl32Dll ? g_opengl32Dll : GetModuleHandleA("opengl32.dll");
         if (mod) p = reinterpret_cast<void*>(GetProcAddress(mod, name));
     }
     return p;

@@ -613,6 +613,10 @@ void GLRenderer::Shutdown() {
 }
 
 bool GLRenderer::CreateGLContext(HWND hwnd) {
+    if (!GL::LoadOpengl32()) {
+        return false;
+    }
+
     const GLBackendPref pref = GetConfig().preferredBackend;
     bool hasWglArb = (pref != GLBackendPref::GL11) ? BootstrapWgl() : false;
 

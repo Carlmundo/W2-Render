@@ -57,6 +57,31 @@ struct MouseRemainder {
 };
 
 // Dynamic Win32 gesture APIs (Windows 7+ touchscreen pinch)
+#ifndef WM_GESTURE
+#define WM_GESTURE 0x0119
+#define GF_BEGIN   0x00000001
+#define GF_END     0x00000004
+#define GID_ZOOM   3
+#define GC_ZOOM    0x00000001
+DECLARE_HANDLE(HGESTUREINFO);
+typedef struct tagGESTUREINFO {
+    UINT cbSize;
+    DWORD dwFlags;
+    DWORD dwID;
+    HWND hwndTarget;
+    POINTS ptsLocation;
+    DWORD dwInstanceID;
+    DWORD dwSequenceID;
+    ULONGLONG ullArguments;
+    UINT cbExtraArgs;
+} GESTUREINFO, *PGESTUREINFO;
+typedef struct tagGESTURECONFIG {
+    DWORD dwID;
+    DWORD dwWant;
+    DWORD dwBlock;
+} GESTURECONFIG, *PGESTURECONFIG;
+#endif
+
 using GetGestureInfoFn = BOOL (WINAPI*)(HGESTUREINFO, PGESTUREINFO);
 using CloseGestureInfoHandleFn = BOOL (WINAPI*)(HGESTUREINFO);
 using SetGestureConfigFn = BOOL (WINAPI*)(HWND, DWORD, UINT, PGESTURECONFIG, UINT);

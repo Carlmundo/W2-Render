@@ -63,19 +63,55 @@ void EnableDpiAwareness() {
     }
 }
 
+static void* __stdcall ResolveRealDDrawProc(const char* name) {
+    EnsureRealDDraw();
+    return g_realDDraw ? reinterpret_cast<void*>(GetProcAddress(g_realDDraw, name)) : nullptr;
+}
+
 } // namespace
+
+#define DEFINE_DDRAW_FORWARD(fnName)                                     \
+    static const char kDDrawExportName_##fnName[] = #fnName;             \
+    extern "C" __declspec(naked) void __cdecl Proxy_##fnName() {         \
+        __asm { push offset kDDrawExportName_##fnName }                  \
+        __asm { call ResolveRealDDrawProc }                              \
+        __asm { test eax, eax }                                          \
+        __asm { jz not_found }                                           \
+        __asm { jmp eax }                                                \
+        __asm { not_found: }                                             \
+        __asm { mov eax, 0x80004001 }                                    \
+        __asm { ret }                                                    \
+    }
+
+DEFINE_DDRAW_FORWARD(AcquireDDThreadLock)
+DEFINE_DDRAW_FORWARD(CompleteCreateSysmemSurface)
+DEFINE_DDRAW_FORWARD(D3DParseUnknownCommand)
+DEFINE_DDRAW_FORWARD(DDGetAttachedSurfaceLcl)
+DEFINE_DDRAW_FORWARD(DDInternalLock)
+DEFINE_DDRAW_FORWARD(DDInternalUnlock)
+DEFINE_DDRAW_FORWARD(DSoundHelp)
+DEFINE_DDRAW_FORWARD(DirectDrawCreateClipper)
+DEFINE_DDRAW_FORWARD(DllCanUnloadNow)
+DEFINE_DDRAW_FORWARD(DllGetClassObject)
+DEFINE_DDRAW_FORWARD(GetDDSurfaceLocal)
+DEFINE_DDRAW_FORWARD(GetOLEThunkData)
+DEFINE_DDRAW_FORWARD(GetSurfaceFromDC)
+DEFINE_DDRAW_FORWARD(RegisterSpecialCase)
+DEFINE_DDRAW_FORWARD(ReleaseDDThreadLock)
+
+#undef DEFINE_DDRAW_FORWARD
 
 extern "C" {
 
 HRESULT WINAPI Proxy_DirectDrawCreate(GUID* lpGUID, void** lplpDD, IUnknown* pUnkOuter) {
     if (g_isWorms2) {
-        // Worms 2 uses our OpenGL renderer directly; this should not even be reached.
-        W2Render::Log("Unexpected DirectDrawCreate call inside Worms 2 - returning E_FAIL");
+        W2Render::Log("Forwarding DirectDrawCreate call inside Worms 2 to system ddraw.dll");
+    }
+    EnsureRealDDraw();
+    if (!g_realDDraw) {
         if (lplpDD) *lplpDD = nullptr;
         return E_FAIL;
     }
-    EnsureRealDDraw();
-    if (!g_realDDraw) return E_FAIL;
     using Fn = HRESULT(WINAPI*)(GUID*, void**, IUnknown*);
     auto fn = reinterpret_cast<Fn>(GetProcAddress(g_realDDraw, "DirectDrawCreate"));
     return fn ? fn(lpGUID, lplpDD, pUnkOuter) : E_FAIL;
@@ -119,6 +155,14 @@ HRESULT WINAPI Proxy_DirectDrawEnumerateExW(void* cb, void* ctx, DWORD flags) {
     using Fn = HRESULT(WINAPI*)(void*, void*, DWORD);
     auto fn = reinterpret_cast<Fn>(GetProcAddress(g_realDDraw, "DirectDrawEnumerateExW"));
     return fn ? fn(cb, ctx, flags) : E_FAIL;
+}
+
+HRESULT WINAPI Proxy_SetAppCompatData(DWORD type, DWORD data) {
+    EnsureRealDDraw();
+    if (!g_realDDraw) return E_NOTIMPL;
+    using Fn = HRESULT(WINAPI*)(DWORD, DWORD);
+    auto fn = reinterpret_cast<Fn>(GetProcAddress(g_realDDraw, "SetAppCompatData"));
+    return fn ? fn(type, data) : E_NOTIMPL;
 }
 
 } // extern "C"

@@ -49,7 +49,41 @@ using GLintptr = ptrdiff_t;
 #define GL_COLOR_ATTACHMENT0               0x8CE0
 #define GL_FRAMEBUFFER_COMPLETE            0x8CD5
 
-// WGL function typedefs
+// Core WGL / OpenGL 1.1 function typedefs (loaded dynamically from opengl32.dll
+// to avoid a static circular import with ddraw.dll on Windows XP)
+using PFNWGLCREATECONTEXTPROC = HGLRC (WINAPI*)(HDC);
+using PFNWGLDELETECONTEXTPROC = BOOL (WINAPI*)(HGLRC);
+using PFNWGLMAKECURRENTPROC = BOOL (WINAPI*)(HDC, HGLRC);
+using PFNWGLGETPROCADDRESSPROC = PROC (WINAPI*)(LPCSTR);
+
+using PFNGLALPHAFUNCPROC = void (APIENTRYP)(GLenum, GLclampf);
+using PFNGLBEGINPROC = void (APIENTRYP)(GLenum);
+using PFNGLBINDTEXTUREPROC = void (APIENTRYP)(GLenum, GLuint);
+using PFNGLBLENDFUNCPROC = void (APIENTRYP)(GLenum, GLenum);
+using PFNGLCLEARPROC = void (APIENTRYP)(GLbitfield);
+using PFNGLCLEARCOLORPROC = void (APIENTRYP)(GLclampf, GLclampf, GLclampf, GLclampf);
+using PFNGLCOLOR4FPROC = void (APIENTRYP)(GLfloat, GLfloat, GLfloat, GLfloat);
+using PFNGLDELETETEXTURESPROC = void (APIENTRYP)(GLsizei, const GLuint*);
+using PFNGLDISABLEPROC = void (APIENTRYP)(GLenum);
+using PFNGLDRAWARRAYSPROC = void (APIENTRYP)(GLenum, GLint, GLsizei);
+using PFNGLENABLEPROC = void (APIENTRYP)(GLenum);
+using PFNGLENDPROC = void (APIENTRYP)(void);
+using PFNGLGENTEXTURESPROC = void (APIENTRYP)(GLsizei, GLuint*);
+using PFNGLGETSTRINGPROC = const GLubyte* (APIENTRYP)(GLenum);
+using PFNGLLOADIDENTITYPROC = void (APIENTRYP)(void);
+using PFNGLMATRIXMODEPROC = void (APIENTRYP)(GLenum);
+using PFNGLORTHOPROC = void (APIENTRYP)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
+using PFNGLPIXELSTOREIPROC = void (APIENTRYP)(GLenum, GLint);
+using PFNGLSCISSORPROC = void (APIENTRYP)(GLint, GLint, GLsizei, GLsizei);
+using PFNGLTEXCOORD2FPROC = void (APIENTRYP)(GLfloat, GLfloat);
+using PFNGLTEXENVIPROC = void (APIENTRYP)(GLenum, GLenum, GLint);
+using PFNGLTEXIMAGE2DPROC = void (APIENTRYP)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid*);
+using PFNGLTEXPARAMETERIPROC = void (APIENTRYP)(GLenum, GLenum, GLint);
+using PFNGLTEXSUBIMAGE2DPROC = void (APIENTRYP)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid*);
+using PFNGLVERTEX2FPROC = void (APIENTRYP)(GLfloat, GLfloat);
+using PFNGLVIEWPORTPROC = void (APIENTRYP)(GLint, GLint, GLsizei, GLsizei);
+
+// WGL extension typedefs
 using PFNWGLCHOOSEPIXELFORMATARBPROC = BOOL (WINAPI*)(HDC, const int*, const FLOAT*, UINT, int*, UINT*);
 using PFNWGLCREATECONTEXTATTRIBSARBPROC = HGLRC (WINAPI*)(HDC, HGLRC, const int*);
 using PFNWGLSWAPINTERVALEXTPROC = BOOL (WINAPI*)(int);
@@ -94,6 +128,38 @@ using PFNGLCHECKFRAMEBUFFERSTATUSPROC = GLenum (APIENTRYP)(GLenum);
 
 namespace GL {
 
+extern PFNWGLCREATECONTEXTPROC                  p_wglCreateContext;
+extern PFNWGLDELETECONTEXTPROC                  p_wglDeleteContext;
+extern PFNWGLMAKECURRENTPROC                    p_wglMakeCurrent;
+extern PFNWGLGETPROCADDRESSPROC                 p_wglGetProcAddress;
+
+extern PFNGLALPHAFUNCPROC                       p_glAlphaFunc;
+extern PFNGLBEGINPROC                           p_glBegin;
+extern PFNGLBINDTEXTUREPROC                     p_glBindTexture;
+extern PFNGLBLENDFUNCPROC                       p_glBlendFunc;
+extern PFNGLCLEARPROC                           p_glClear;
+extern PFNGLCLEARCOLORPROC                      p_glClearColor;
+extern PFNGLCOLOR4FPROC                         p_glColor4f;
+extern PFNGLDELETETEXTURESPROC                  p_glDeleteTextures;
+extern PFNGLDISABLEPROC                         p_glDisable;
+extern PFNGLDRAWARRAYSPROC                      p_glDrawArrays;
+extern PFNGLENABLEPROC                          p_glEnable;
+extern PFNGLENDPROC                             p_glEnd;
+extern PFNGLGENTEXTURESPROC                     p_glGenTextures;
+extern PFNGLGETSTRINGPROC                       p_glGetString;
+extern PFNGLLOADIDENTITYPROC                    p_glLoadIdentity;
+extern PFNGLMATRIXMODEPROC                      p_glMatrixMode;
+extern PFNGLORTHOPROC                           p_glOrtho;
+extern PFNGLPIXELSTOREIPROC                     p_glPixelStorei;
+extern PFNGLSCISSORPROC                         p_glScissor;
+extern PFNGLTEXCOORD2FPROC                      p_glTexCoord2f;
+extern PFNGLTEXENVIPROC                         p_glTexEnvi;
+extern PFNGLTEXIMAGE2DPROC                      p_glTexImage2D;
+extern PFNGLTEXPARAMETERIPROC                   p_glTexParameteri;
+extern PFNGLTEXSUBIMAGE2DPROC                   p_glTexSubImage2D;
+extern PFNGLVERTEX2FPROC                        p_glVertex2f;
+extern PFNGLVIEWPORTPROC                        p_glViewport;
+
 extern PFNWGLCHOOSEPIXELFORMATARBPROC           wglChoosePixelFormatARB;
 extern PFNWGLCREATECONTEXTATTRIBSARBPROC        wglCreateContextAttribsARB;
 extern PFNWGLSWAPINTERVALEXTPROC                wglSwapIntervalEXT;
@@ -135,6 +201,7 @@ extern PFNGLBINDFRAMEBUFFERPROC                 BindFramebuffer;
 extern PFNGLFRAMEBUFFERTEXTURE2DPROC            FramebufferTexture2D;
 extern PFNGLCHECKFRAMEBUFFERSTATUSPROC          CheckFramebufferStatus;
 
+bool LoadOpengl32();
 bool LoadWglExtensions();
 bool LoadGl20Functions();
 bool LoadGl33Functions();
@@ -142,3 +209,37 @@ bool HasFboSupport();
 void LoadOptionalSwapInterval();
 
 } // namespace GL
+
+#ifndef GL_LOADER_IMPL
+#define wglCreateContext  GL::p_wglCreateContext
+#define wglDeleteContext  GL::p_wglDeleteContext
+#define wglMakeCurrent    GL::p_wglMakeCurrent
+#define wglGetProcAddress GL::p_wglGetProcAddress
+
+#define glAlphaFunc       GL::p_glAlphaFunc
+#define glBegin           GL::p_glBegin
+#define glBindTexture     GL::p_glBindTexture
+#define glBlendFunc       GL::p_glBlendFunc
+#define glClear           GL::p_glClear
+#define glClearColor      GL::p_glClearColor
+#define glColor4f         GL::p_glColor4f
+#define glDeleteTextures  GL::p_glDeleteTextures
+#define glDisable         GL::p_glDisable
+#define glDrawArrays      GL::p_glDrawArrays
+#define glEnable          GL::p_glEnable
+#define glEnd             GL::p_glEnd
+#define glGenTextures     GL::p_glGenTextures
+#define glGetString       GL::p_glGetString
+#define glLoadIdentity    GL::p_glLoadIdentity
+#define glMatrixMode      GL::p_glMatrixMode
+#define glOrtho           GL::p_glOrtho
+#define glPixelStorei     GL::p_glPixelStorei
+#define glScissor         GL::p_glScissor
+#define glTexCoord2f      GL::p_glTexCoord2f
+#define glTexEnvi         GL::p_glTexEnvi
+#define glTexImage2D      GL::p_glTexImage2D
+#define glTexParameteri   GL::p_glTexParameteri
+#define glTexSubImage2D   GL::p_glTexSubImage2D
+#define glVertex2f        GL::p_glVertex2f
+#define glViewport        GL::p_glViewport
+#endif
