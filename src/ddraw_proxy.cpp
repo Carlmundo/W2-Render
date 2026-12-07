@@ -21,14 +21,6 @@ void EnsureRealDDraw() {
 const char* g_w2LangName = nullptr;
 
 bool CheckIsWorms2() {
-    char exePath[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    const char* name = strrchr(exePath, '\\');
-    name = name ? name + 1 : exePath;
-    if (_stricmp(name, "worms2.exe") != 0) {
-        return false;
-    }
-
     auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleA(nullptr));
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
