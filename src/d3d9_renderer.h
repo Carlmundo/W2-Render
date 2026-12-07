@@ -68,7 +68,7 @@ public:
     void FlushBank(int bankId) override;
 
     // Landscapes (1..3)
-    bool CreateLandscape(int landId, W2::BitmapImage* landImg) override;
+    bool CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::BitmapImage* landImg) override;
     void UpdateLandscape(int landId, int x0, int y0, int x1, int y1) override;
     bool DestroyLandscape(int landId) override;
 
@@ -125,7 +125,8 @@ private:
                           float clampW = 0.0f, float clampH = 0.0f,
                           bool wrapU = false, bool forceLinear = false, bool forcePoint = false);
     void DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
-                            bool physicalSpace = false, bool customScissor = false);
+                            bool physicalSpace = false, bool customScissor = false,
+                            uint32_t overrideColor = 0);
     void DrawThickLineSegment(float x1, float y1, float x2, float y2, float halfWidth, int colorIdx);
 
     bool initialized_ = false;
@@ -210,6 +211,9 @@ private:
     IDirect3DTexture9* gradTex_ = nullptr;
     int gradTexW_ = 0;
     int gradTexH_ = 0;
+    int gradTopColorIdx_ = -1;
+    uint32_t gradTopTrueColor_ = 0;
+    int lastGradY0_ = 0;
 
     // Smooth underwater depth-fade texture (1x64 alpha ramp into water fill color)
     IDirect3DTexture9* waterFadeTex_ = nullptr;
@@ -227,6 +231,7 @@ private:
     // True-color landscapes (1..3)
     struct LandSlot {
         W2::BitmapImage* img = nullptr;
+        W2::BitmapImage* fgMask = nullptr;
         int width = 0;
         int height = 0;
         int texWidth = 0;
@@ -234,6 +239,10 @@ private:
         IDirect3DTexture9* sysTex = nullptr;
         IDirect3DTexture9* tex = nullptr;
         bool dirtyAll = false;
+        std::vector<uint32_t> trueColorPixels; // BGRA, width * height (empty if standard 8-bit)
+        std::vector<uint8_t> origIndices;      // width * height snapshot of landImg->pixels at creation
+        std::vector<uint8_t> origMaskBits;     // fgMask->strideBytes * height snapshot at creation
+        int maskStrideBytes = 0;
     };
     LandSlot lands_[4];
 

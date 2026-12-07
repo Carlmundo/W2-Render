@@ -126,6 +126,7 @@ constexpr uintptr_t VA_DD_GAME_RENDER      = 0x00434830;
 constexpr uintptr_t VA_DD_GAME_RENDER_CALL = 0x004348B1;
 constexpr uintptr_t VA_DD_MOUSE_READ       = 0x004342C0;
 constexpr uintptr_t VA_LOAD_BITMAP         = 0x0043E2A0;
+constexpr uintptr_t VA_LOAD_LANDSCAPE_FG_CALL = 0x004599F5;
 constexpr uintptr_t VA_BITMAP_CTOR         = 0x0043E650;
 constexpr uintptr_t VA_BITMAP_SIZE         = 0x0043E8D0;
 constexpr uintptr_t VA_CHAT_LOG_WRITE      = 0x00405340;

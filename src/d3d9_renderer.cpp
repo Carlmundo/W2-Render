@@ -167,6 +167,8 @@ void D3D9Renderer::Shutdown() {
 
     trueColorBitmaps_.clear();
     cachedGradBmp_ = nullptr;
+    gradTopColorIdx_ = -1;
+    gradTopTrueColor_ = 0;
     initialized_ = false;
     ResetFramePresentation();
     Log("Direct3D 9 renderer shut down cleanly.");
@@ -945,6 +947,8 @@ void D3D9Renderer::UnregisterTrueColorBitmap(W2::BitmapImage* bmp) {
     trueColorBitmaps_.erase(bmp);
     if (cachedGradBmp_ == bmp) {
         cachedGradBmp_ = nullptr;
+        gradTopColorIdx_ = -1;
+        gradTopTrueColor_ = 0;
     }
 }
 
@@ -1055,7 +1059,7 @@ void D3D9Renderer::FlushBank(int bankId) {
     }
 }
 
-bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* landImg) {
+bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::BitmapImage* landImg) {
     if (landId < 1 || landId >= 4 || !landImg || !landImg->pixels || landImg->bitDepth != 8) return false;
     DestroyLandscape(landId);
 
@@ -1066,6 +1070,34 @@ bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* landImg) {
     slot.texWidth = AlignTexDim(slot.width);
     slot.texHeight = AlignTexDim(slot.height);
     slot.dirtyAll = true;
+
+    const size_t pixelCount = static_cast<size_t>(slot.width) * static_cast<size_t>(slot.height);
+    auto tcIt = trueColorBitmaps_.find(landImg);
+    if (tcIt != trueColorBitmaps_.end() &&
+        tcIt->second.width == slot.width &&
+        tcIt->second.height == slot.height &&
+        tcIt->second.rawIndices.size() == pixelCount) {
+        const TrueColorBitmap& tc = tcIt->second;
+        slot.trueColorPixels.resize(pixelCount);
+        for (size_t i = 0; i < pixelCount; ++i) {
+            slot.trueColorPixels[i] = RgbaToBgra(tc.paletteRGBA[tc.rawIndices[i]]);
+        }
+        slot.origIndices.resize(pixelCount);
+        for (int row = 0; row < slot.height; ++row) {
+            std::memcpy(slot.origIndices.data() + static_cast<size_t>(row) * static_cast<size_t>(slot.width),
+                        landImg->pixels + static_cast<size_t>(row) * static_cast<size_t>(landImg->strideBytes),
+                        static_cast<size_t>(slot.width));
+        }
+        if (fgMask && fgMask->pixels && fgMask->bitDepth == 1 &&
+            fgMask->width == slot.width && fgMask->height == slot.height &&
+            fgMask->strideBytes > 0) {
+            slot.fgMask = fgMask;
+            slot.maskStrideBytes = fgMask->strideBytes;
+            const size_t maskBytes = static_cast<size_t>(fgMask->strideBytes) * static_cast<size_t>(slot.height);
+            slot.origMaskBits.assign(fgMask->pixels, fgMask->pixels + maskBytes);
+        }
+        trueColorBitmaps_.erase(tcIt);
+    }
 
     if (initialized_ && device_) {
         device_->CreateTexture(static_cast<UINT>(slot.texWidth), static_cast<UINT>(slot.texHeight), 1, 0,
@@ -1081,7 +1113,9 @@ bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* landImg) {
         }
         RefreshLandscapeIfDirty(landId);
     }
-    Log("Created Direct3D 9 landscape #%d (%dx%d, tex=%dx%d)", landId, slot.width, slot.height, slot.texWidth, slot.texHeight);
+    Log("Created Direct3D 9 landscape #%d (%dx%d, tex=%dx%d, trueColor=%d)",
+        landId, slot.width, slot.height, slot.texWidth, slot.texHeight,
+        slot.trueColorPixels.empty() ? 0 : 1);
     return true;
 }
 
@@ -1125,12 +1159,49 @@ void D3D9Renderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
 
     const int stride = slot.img->strideBytes;
     const uint8_t* pixels = slot.img->pixels;
-    for (int row = 0; row < h; ++row) {
-        const uint8_t* srcRow = pixels + (y0 + row) * stride + x0;
-        uint32_t* dstRow = reinterpret_cast<uint32_t*>(
-            static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(row) * static_cast<size_t>(lr.Pitch));
-        for (int col = 0; col < w; ++col) {
-            dstRow[col] = basePalette_[srcRow[col]];
+    const bool hasTrueColor = !slot.trueColorPixels.empty() &&
+                              slot.origIndices.size() == slot.trueColorPixels.size();
+    const bool hasMask = hasTrueColor && slot.fgMask && slot.fgMask->pixels &&
+                         slot.maskStrideBytes > 0 && !slot.origMaskBits.empty();
+
+    if (hasTrueColor) {
+        const uint32_t* tcPixels = slot.trueColorPixels.data();
+        const uint8_t* origIndices = slot.origIndices.data();
+        const uint8_t* curMask = hasMask ? slot.fgMask->pixels : nullptr;
+        const uint8_t* origMask = hasMask ? slot.origMaskBits.data() : nullptr;
+        const int maskStride = slot.maskStrideBytes;
+
+        for (int row = 0; row < h; ++row) {
+            const int y = y0 + row;
+            const uint8_t* srcRow = pixels + y * stride + x0;
+            const uint8_t* origRow = origIndices + static_cast<size_t>(y) * static_cast<size_t>(slot.width) + x0;
+            const uint32_t* tcRow = tcPixels + static_cast<size_t>(y) * static_cast<size_t>(slot.width) + x0;
+            const uint8_t* curMaskRow = hasMask ? (curMask + y * maskStride) : nullptr;
+            const uint8_t* origMaskRow = hasMask ? (origMask + y * maskStride) : nullptr;
+            uint32_t* dstRow = reinterpret_cast<uint32_t*>(
+                static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(row) * static_cast<size_t>(lr.Pitch));
+            for (int col = 0; col < w; ++col) {
+                const uint8_t idx = srcRow[col];
+                if (idx == 0) {
+                    dstRow[col] = 0u;
+                } else if (idx == origRow[col]) {
+                    const int x = x0 + col;
+                    const bool maskUnchanged = !hasMask ||
+                        (((curMaskRow[x >> 3] ^ origMaskRow[x >> 3]) & (1u << (x & 7))) == 0);
+                    dstRow[col] = maskUnchanged ? tcRow[col] : basePalette_[idx];
+                } else {
+                    dstRow[col] = basePalette_[idx];
+                }
+            }
+        }
+    } else {
+        for (int row = 0; row < h; ++row) {
+            const uint8_t* srcRow = pixels + (y0 + row) * stride + x0;
+            uint32_t* dstRow = reinterpret_cast<uint32_t*>(
+                static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(row) * static_cast<size_t>(lr.Pitch));
+            for (int col = 0; col < w; ++col) {
+                dstRow[col] = basePalette_[srcRow[col]];
+            }
         }
     }
     slot.sysTex->UnlockRect(0);
@@ -1326,7 +1397,8 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
 }
 
 void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
-                                      bool physicalSpace, bool customScissor) {
+                                      bool physicalSpace, bool customScissor,
+                                      uint32_t overrideColor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
     if (!EnsureFrameStarted()) return;
 
@@ -1336,7 +1408,7 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
         BeginWorldRt();
     }
 
-    uint32_t bgra = basePalette_[colorIdx & 0xFF];
+    uint32_t bgra = (overrideColor != 0) ? overrideColor : basePalette_[colorIdx & 0xFF];
     float r = static_cast<float>((bgra >> 16) & 0xFF) / 255.0f;
     float g = static_cast<float>((bgra >> 8) & 0xFF) / 255.0f;
     float b = static_cast<float>(bgra & 0xFF) / 255.0f;
@@ -1799,6 +1871,8 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
         auto it = trueColorBitmaps_.find(gradImg);
         const bool hasTrue = (it != trueColorBitmaps_.end() &&
                               it->second.width == gw && it->second.height == gh);
+        gradTopColorIdx_ = gradImg->pixels[0];
+        gradTopTrueColor_ = 0;
 
         if (smooth) {
             int texH = AlignTexDim(gh);
@@ -1826,6 +1900,7 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
                 col1d[row] = D3DCOLOR_ARGB(0xFF, r, g, b);
             }
             for (int row = gh; row < texH; ++row) col1d[row] = col1d[gh - 1];
+            if (hasTrue) gradTopTrueColor_ = col1d[0];
             gradTexW_ = 1;
             gradTexH_ = texH;
             gradTex_ = CreateGpuTextureFromPixels(1, texH, col1d.data());
@@ -1846,6 +1921,7 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
                     bgraBuf[static_cast<size_t>(row) * texW + col] = bgra;
                 }
             }
+            if (hasTrue) gradTopTrueColor_ = bgraBuf[0];
             gradTexW_ = texW;
             gradTexH_ = texH;
             gradTex_ = CreateGpuTextureFromPixels(texW, texH, bgraBuf.data());
@@ -1854,7 +1930,8 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
 
     if (!gradTex_) return;
 
-    float y0 = static_cast<float>(y + focusY_);
+    lastGradY0_ = y + focusY_;
+    float y0 = static_cast<float>(lastGradY0_);
     float y1 = y0 + static_cast<float>(gh);
     float u1 = smooth ? 1.0f : (static_cast<float>(renderW_) / static_cast<float>(gradTexW_));
     float v1 = static_cast<float>(gh) / static_cast<float>(gradTexH_);
@@ -1881,11 +1958,20 @@ void D3D9Renderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
     float fy0 = static_cast<float>(ry0);
     float fx1 = static_cast<float>(rx1);
     float fy1 = static_cast<float>(ry1);
+    uint32_t overrideColor = 0;
+    if (!uiMode_ && gradTopTrueColor_ != 0 && colorIdx == gradTopColorIdx_ &&
+        rx0 <= clipX0_ && rx1 >= clipX1_ && ry0 <= clipY0_) {
+        overrideColor = gradTopTrueColor_;
+        if (ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
+            fy1 = std::min(fy1, static_cast<float>(lastGradY0_) + 1.0f);
+            if (fy1 <= fy0) return;
+        }
+    }
     const float verts[12] = {
         fx0, fy0,  fx1, fy0,  fx1, fy1,
         fx0, fy0,  fx1, fy1,  fx0, fy1
     };
-    DrawSolidTriangles(verts, 6, colorIdx);
+    DrawSolidTriangles(verts, 6, colorIdx, false, false, overrideColor);
 }
 
 void D3D9Renderer::DrawThickLineSegment(float x1, float y1, float x2, float y2, float halfWidth, int colorIdx) {

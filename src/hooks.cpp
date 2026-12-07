@@ -1871,8 +1871,8 @@ int __fastcall Hook_SpriteDestroy(void*, void*, int spriteId) {
     return GetRenderer().DestroySprite(spriteId) ? 1 : 0;
 }
 
-int __fastcall Hook_LandCreate(void*, void*, int landId, void* /*fgMask*/, W2::BitmapImage* landImg, void* /*minimap*/) {
-    return GetRenderer().CreateLandscape(landId, landImg) ? 1 : 0;
+int __fastcall Hook_LandCreate(void*, void*, int landId, W2::BitmapImage* fgMask, W2::BitmapImage* landImg, void* /*minimap*/) {
+    return GetRenderer().CreateLandscape(landId, fgMask, landImg) ? 1 : 0;
 }
 
 void __fastcall Hook_LandUpdate(void*, void*, int landId, int x0, int y0, int x1, int y1) {
@@ -2093,32 +2093,39 @@ int __fastcall Hook_ColourPaletteInsert(W2::ColourPalette* pal, void*, const uin
     return bestIdx;
 }
 
-// Wrapper for gradient.img load_bitmap call (captures original 24-bit RGB palette)
-W2::BitmapImage* __cdecl Hook_LoadGradientBitmap(W2::ColourPalette* pal, void* w2Stream) {
+bool CaptureTrueColorBitmapFromStream(void* w2Stream, TrueColorBitmap& tc,
+                                      uint16_t* outNumColors = nullptr,
+                                      uint16_t minColorsToCapture = 0) {
+    if (!w2Stream) return false;
     auto w2ftell = reinterpret_cast<W2::W2FTellFn>(W2::ResolveVA(W2::VA_FTELL));
     auto w2fseek = reinterpret_cast<W2::W2FSeekFn>(W2::ResolveVA(W2::VA_FSEEK));
     auto w2fread = reinterpret_cast<W2::W2FReadFn>(W2::ResolveVA(W2::VA_FREAD));
-    using LoadBmpFn = W2::BitmapImage*(__cdecl*)(W2::ColourPalette*, void*);
-    auto origLoadBmp = reinterpret_cast<LoadBmpFn>(W2::ResolveVA(W2::VA_LOAD_BITMAP));
 
-    TrueColorBitmap tc;
     bool captured = false;
-
-    if (w2Stream) {
-        long startPos = w2ftell(w2Stream);
-        char sig[4] = {};
-        uint32_t len = 0;
-        if (w2fread(sig, 4, 1, w2Stream) == 1 && w2fread(&len, 4, 1, w2Stream) == 1) {
-            char ch = 1;
-            while (ch != 0 && w2fread(&ch, 1, 1, w2Stream) == 1) {}
-            uint16_t flags = 0;
-            if (w2fread(&flags, 2, 1, w2Stream) == 1) {
-                uint16_t bitDepth = flags & 0xFF;
-                bool hasPal = (flags & 0x8000) != 0;
-                uint16_t numColors = 0;
-                if (hasPal && w2fread(&numColors, 2, 1, w2Stream) == 1) {
+    long startPos = w2ftell(w2Stream);
+    char sig[4] = {};
+    uint32_t len = 0;
+    if (w2fread(sig, 4, 1, w2Stream) == 1 &&
+        sig[0] == 'I' && sig[1] == 'M' && sig[2] == 'G' && sig[3] == 0x1A &&
+        w2fread(&len, 4, 1, w2Stream) == 1) {
+        char ch = 1;
+        while (ch != 0 && w2fread(&ch, 1, 1, w2Stream) == 1) {}
+        uint16_t flags = 0;
+        if (w2fread(&flags, 2, 1, w2Stream) == 1) {
+            uint16_t bitDepth = flags & 0xFF;
+            bool hasPal = (flags & 0x8000) != 0;
+            bool isCompressed = (flags & 0x4000) != 0;
+            uint16_t numColors = 0;
+            bool palOk = true;
+            if (hasPal) {
+                if (w2fread(&numColors, 2, 1, w2Stream) != 1 || numColors > 255 ||
+                    (minColorsToCapture > 0 && numColors < minColorsToCapture)) {
+                    palOk = false;
+                } else {
                     std::vector<uint8_t> rgb(static_cast<size_t>(numColors) * 3);
-                    if (numColors == 0 || w2fread(rgb.data(), 3, numColors, w2Stream) == numColors) {
+                    if (numColors > 0 && w2fread(rgb.data(), 3, numColors, w2Stream) != numColors) {
+                        palOk = false;
+                    } else {
                         tc.paletteRGBA[0] = 0x00000000u;
                         for (uint16_t i = 0; i < numColors && i + 1 < 256; ++i) {
                             uint8_t r = rgb[i * 3 + 0];
@@ -2130,27 +2137,61 @@ W2::BitmapImage* __cdecl Hook_LoadGradientBitmap(W2::ColourPalette* pal, void* w
                                 (static_cast<uint32_t>(g) << 8) |
                                 static_cast<uint32_t>(r);
                         }
-                    }
-                }
-                uint16_t w = 0, h = 0;
-                if (bitDepth == 8 && w2fread(&w, 2, 1, w2Stream) == 1 && w2fread(&h, 2, 1, w2Stream) == 1 &&
-                    w > 0 && h > 0) {
-                    tc.width = w;
-                    tc.height = h;
-                    tc.rawIndices.resize(static_cast<size_t>(w) * h);
-                    if (w2fread(tc.rawIndices.data(), w, h, w2Stream) == h) {
-                        captured = true;
+                        if (outNumColors) *outNumColors = numColors;
                     }
                 }
             }
+            uint16_t w = 0, h = 0;
+            if (palOk && hasPal && !isCompressed && bitDepth == 8 &&
+                w2fread(&w, 2, 1, w2Stream) == 1 && w2fread(&h, 2, 1, w2Stream) == 1 &&
+                w > 0 && h > 0) {
+                tc.width = w;
+                tc.height = h;
+                tc.rawIndices.resize(static_cast<size_t>(w) * h);
+                if (w2fread(tc.rawIndices.data(), w, h, w2Stream) == h) {
+                    captured = true;
+                }
+            }
         }
-        w2fseek(w2Stream, startPos, SEEK_SET);
     }
+    w2fseek(w2Stream, startPos, SEEK_SET);
+    return captured;
+}
+
+// Wrapper for gradient.img load_bitmap call (captures original 24-bit RGB palette)
+W2::BitmapImage* __cdecl Hook_LoadGradientBitmap(W2::ColourPalette* pal, void* w2Stream) {
+    using LoadBmpFn = W2::BitmapImage*(__cdecl*)(W2::ColourPalette*, void*);
+    auto origLoadBmp = reinterpret_cast<LoadBmpFn>(W2::ResolveVA(W2::VA_LOAD_BITMAP));
+
+    TrueColorBitmap tc;
+    bool captured = CaptureTrueColorBitmapFromStream(w2Stream, tc);
 
     W2::BitmapImage* bmp = origLoadBmp(pal, w2Stream);
     if (bmp && captured) {
         GetRenderer().RegisterTrueColorBitmap(bmp, std::move(tc));
         Log("Captured true-color 24-bit sky gradient (%dx%d)", bmp->width, bmp->height);
+    }
+    return bmp;
+}
+
+// Wrapper for load_landscape's foreground load_bitmap call (preserves up to 255 landscape colors
+// only when the map exceeds Palette 3's available slots)
+W2::BitmapImage* __cdecl Hook_LoadLandscapeBitmap(W2::ColourPalette* pal, void* w2Stream) {
+    using LoadBmpFn = W2::BitmapImage*(__cdecl*)(W2::ColourPalette*, void*);
+    auto origLoadBmp = reinterpret_cast<LoadBmpFn>(W2::ResolveVA(W2::VA_LOAD_BITMAP));
+
+    TrueColorBitmap tc;
+    uint16_t numColors = 0;
+    const uint16_t minColors = (pal && pal->freeCount > 0)
+                                   ? static_cast<uint16_t>(pal->freeCount + 1)
+                                   : 1u;
+    bool captured = CaptureTrueColorBitmapFromStream(w2Stream, tc, &numColors, minColors);
+
+    W2::BitmapImage* bmp = origLoadBmp(pal, w2Stream);
+    if (bmp && captured) {
+        GetRenderer().RegisterTrueColorBitmap(bmp, std::move(tc));
+        Log("Captured true-color landscape foreground (%dx%d, %u colors)",
+            bmp->width, bmp->height, static_cast<unsigned>(numColors));
     }
     return bmp;
 }
@@ -2209,6 +2250,17 @@ bool InstallHooks() {
 
     // 5. Capture true 24-bit RGB palette for gradient.img (call site 0x4416EF in Game::initialise)
     ok &= W2::WriteJump(0x004416EF, reinterpret_cast<const void*>(Hook_LoadGradientBitmap), 5, true);
+
+    // 5b. Capture full 255-color landscape foreground palette/pixels (call site 0x4599F5 in load_landscape)
+    static const uint8_t kExpectedLandFgCall[5] = { 0xE8, 0xA6, 0x48, 0xFE, 0xFF };
+    if (std::memcmp(reinterpret_cast<const void*>(W2::ResolveVA(W2::VA_LOAD_LANDSCAPE_FG_CALL)),
+                    kExpectedLandFgCall, sizeof(kExpectedLandFgCall)) == 0) {
+        ok &= W2::WriteJump(W2::VA_LOAD_LANDSCAPE_FG_CALL,
+                            reinterpret_cast<const void*>(Hook_LoadLandscapeBitmap), 5, true);
+    } else {
+        Log("TrueColor landscape hook skipped: unexpected bytes at 0x%08X",
+            static_cast<unsigned>(W2::VA_LOAD_LANDSCAPE_FG_CALL));
+    }
 
     // 6. Water-rise dynamic resolution clamping hook (9 bytes at 0x4285FE)
     ok &= W2::WriteJump(W2::VA_WATER_RISE_HOOK, reinterpret_cast<const void*>(Hook_W2WaterRise), 9, true);

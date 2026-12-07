@@ -82,7 +82,7 @@ public:
     virtual void FlushBank(int bankId) = 0;
 
     // Landscapes (1..3)
-    virtual bool CreateLandscape(int landId, W2::BitmapImage* landImg) = 0;
+    virtual bool CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::BitmapImage* landImg) = 0;
     virtual void UpdateLandscape(int landId, int x0, int y0, int x1, int y1) = 0;
     virtual bool DestroyLandscape(int landId) = 0;
 
