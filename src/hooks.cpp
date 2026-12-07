@@ -483,6 +483,11 @@ LRESULT CALLBACK SubclassedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             return 1;
 
         case WM_CLOSE:
+            // Hide the window immediately so online network drain in Worms 2's
+            // shutdown routine (0x00434420) does not leave a frozen window on screen.
+            StopModalPump(hWnd);
+            SetCursorCaptured(hWnd, false);
+            ShowWindow(hWnd, SW_HIDE);
             *W2::PtrAt<int32_t>(W2::VA_GLOBAL_QUIT_FLAG) = 1;
             return 0;
 
