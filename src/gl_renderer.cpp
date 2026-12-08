@@ -485,6 +485,17 @@ bool BootstrapWgl() {
     return ok;
 }
 
+constexpr int kDebrisSpriteId = 6;
+constexpr float kLargeDebrisFadePx = 96.0f;
+
+bool IsLargeDebrisSprite(const TrueColorSprite& spr) {
+    if (spr.baseWidth > 64 || spr.baseHeight > 64) return true;
+    for (const SpriteFrame& fr : spr.frames) {
+        if (fr.width > 28 || fr.height > 28) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 GLRenderer& GLRenderer::Instance() {
@@ -572,6 +583,10 @@ bool GLRenderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 void GLRenderer::Shutdown() {
     if (!initialized_) return;
 
+    quadBatchVerts_.clear();
+    quadBatchOpen_ = false;
+    quadVboCapacityVerts_ = 0;
+
     if (hdc_ && hglrc_) {
         wglMakeCurrent(hdc_, hglrc_);
 
@@ -611,6 +626,9 @@ void GLRenderer::Shutdown() {
     cachedGradBmp_ = nullptr;
     gradTopColorIdx_ = -1;
     gradTopTrueColor_ = 0;
+    largeDebris_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     initialized_ = false;
     ResetFramePresentation();
     Log("OpenGL renderer shut down cleanly.");
@@ -805,12 +823,13 @@ void GLRenderer::CreateGeometry() {
         return;
     }
 
+    quadVboCapacityVerts_ = 1024 * 6;
     if (backend_ == GLBackend::GL33) {
         GL::GenVertexArrays(1, &quadVao_);
         GL::GenBuffers(1, &quadVbo_);
         GL::BindVertexArray(quadVao_);
         GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
-        GL::BufferData(GL_ARRAY_BUFFER, sizeof(float) * 4 * 6, nullptr, GL_STREAM_DRAW);
+        GL::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(quadVboCapacityVerts_ * sizeof(float) * 4), nullptr, GL_STREAM_DRAW);
         GL::EnableVertexAttribArray(0);
         GL::VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(0));
         GL::EnableVertexAttribArray(1);
@@ -830,7 +849,7 @@ void GLRenderer::CreateGeometry() {
     } else if (backend_ == GLBackend::GL20) {
         GL::GenBuffers(1, &quadVbo_);
         GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
-        GL::BufferData(GL_ARRAY_BUFFER, sizeof(float) * 4 * 6, nullptr, GL_STREAM_DRAW);
+        GL::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(quadVboCapacityVerts_ * sizeof(float) * 4), nullptr, GL_STREAM_DRAW);
 
         GL::GenBuffers(1, &solidVbo_);
         GL::BindBuffer(GL_ARRAY_BUFFER, solidVbo_);
@@ -990,7 +1009,7 @@ void GLRenderer::EnsureWaterExtensionDrawn() {
     if (wph >= presentH_ || waterFillColorIdx_ < 0 || presentW_ <= 0) return;
     waterExtensionDrawn_ = true;
 
-    wglMakeCurrent(hdc_, hglrc_);
+    EnsureGLContextCurrent();
 
     // 1. Soft underwater depth-fade strip right above wph so sinking objects dissolve smoothly
     int colorIdx = waterFillColorIdx_ & 0xFF;
@@ -998,6 +1017,7 @@ void GLRenderer::EnsureWaterExtensionDrawn() {
     if (wph > worldTopClipPhys_ && renderW_ > 0) {
         constexpr int kFadeTexH = 64;
         if (!waterFadeTex_ || waterFadeCachedColor_ != waterRgb) {
+            FlushQuadBatch();
             uint32_t pixels[kFadeTexH];
             for (int i = 0; i < kFadeTexH; ++i) {
                 float t = static_cast<float>(i) / static_cast<float>(kFadeTexH - 1);
@@ -1051,7 +1071,16 @@ void GLRenderer::EnsureWaterExtensionDrawn() {
     DrawSolidTriangles(verts, 6, waterFillColorIdx_, true, true);
 }
 
+void GLRenderer::EnsureGLContextCurrent() const {
+    if (hdc_ && hglrc_ && wglGetCurrentContext() != hglrc_) {
+        wglMakeCurrent(hdc_, hglrc_);
+    }
+}
+
 void GLRenderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
+    if (enabled != uiMode_) {
+        FlushQuadBatch();
+    }
     if (enabled && !IsFrameSuspended()) {
         if (worldFboActive_) {
             FlushWorldFbo();
@@ -1161,6 +1190,7 @@ void GLRenderer::BeginWorldFbo() {
     if (worldFboActive_ || worldFboFlushed_ || !ShouldUseWorldFbo()) return;
     if (!EnsureWorldFbo()) return;
 
+    FlushQuadBatch();
     GL::BindFramebuffer(GL_FRAMEBUFFER, worldFbo_);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, worldFboW_, worldFboH_);
@@ -1172,6 +1202,7 @@ void GLRenderer::BeginWorldFbo() {
 void GLRenderer::FlushWorldFbo() {
     if (IsFrameSuspended()) return;
     if (!worldFboActive_) return;
+    FlushQuadBatch();
     worldFboActive_ = false;
     worldFboFlushed_ = true;
 
@@ -1221,11 +1252,13 @@ void GLRenderer::FlushWorldFbo() {
     if (backend_ == GLBackend::GL33) {
         GL::BindVertexArray(quadVao_);
         GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(quadVboCapacityVerts_ * sizeof(float) * 4), nullptr, GL_STREAM_DRAW);
         GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         GL::BindVertexArray(0);
     } else {
         GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(quadVboCapacityVerts_ * sizeof(float) * 4), nullptr, GL_STREAM_DRAW);
         GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
         GL::EnableVertexAttribArray(0);
         GL::VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(0));
@@ -1241,7 +1274,8 @@ void GLRenderer::FlushWorldFbo() {
 void GLRenderer::ClearBackbuffer() {
     if (IsFrameSuspended()) return;
     if (!hdc_ || !hglrc_ || clientW_ <= 0 || clientH_ <= 0) return;
-    wglMakeCurrent(hdc_, hglrc_);
+    FlushQuadBatch();
+    EnsureGLContextCurrent();
     if (GL::BindFramebuffer) {
         GL::BindFramebuffer(GL_FRAMEBUFFER, 0);
     }
@@ -1250,6 +1284,8 @@ void GLRenderer::ClearBackbuffer() {
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     needsFrameClear_ = false;
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, clientW_, clientH_);
@@ -1269,13 +1305,21 @@ void GLRenderer::SetFocus(int x, int y) {
 }
 
 void GLRenderer::SetClipRect(int x0, int y0, int x1, int y1) {
-    clipX0_ = std::clamp(x0, 0, renderW_);
-    clipY0_ = std::clamp(y0, 0, renderH_);
-    clipX1_ = std::clamp(x1, 0, renderW_);
-    clipY1_ = std::clamp(y1, 0, renderH_);
+    int nx0 = std::clamp(x0, 0, renderW_);
+    int ny0 = std::clamp(y0, 0, renderH_);
+    int nx1 = std::clamp(x1, 0, renderW_);
+    int ny1 = std::clamp(y1, 0, renderH_);
+    if (nx0 != clipX0_ || ny0 != clipY0_ || nx1 != clipX1_ || ny1 != clipY1_) {
+        FlushQuadBatch();
+        clipX0_ = nx0;
+        clipY0_ = ny0;
+        clipX1_ = nx1;
+        clipY1_ = ny1;
+    }
 }
 
 void GLRenderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
+    FlushQuadBatch();
     px0 = std::clamp(px0, 0, presentW_);
     px1 = std::clamp(px1, 0, presentW_);
     py0 = std::clamp(py0, 0, presentH_);
@@ -1321,7 +1365,18 @@ void GLRenderer::ApplyScissor() {
         py1 = presentH_;
     }
 
-    ApplyPhysicalScissor(px0, py0, px1, py1);
+    px0 = std::clamp(px0, 0, presentW_);
+    px1 = std::clamp(px1, 0, presentW_);
+    py0 = std::clamp(py0, 0, presentH_);
+    py1 = std::clamp(py1, 0, presentH_);
+
+    int glX = presentX_ + px0;
+    int glY = presentY_ + (presentH_ - py1);
+    int glW = std::max(0, px1 - px0);
+    int glH = std::max(0, py1 - py0);
+
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(glX, glY, glW, glH);
 }
 
 void GLRenderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette* pal) {
@@ -1329,16 +1384,21 @@ void GLRenderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette
     int count = pal->usedCount;
     if (count < 0) count = 0;
     if (count > 256) count = 256;
+    bool changed = false;
     for (int i = 0; i < count; ++i) {
         int idx = pal->usedList[i];
         if (idx <= 0 || idx >= 256) continue;
         uint8_t r = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][0], 0, 255));
         uint8_t g = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][1], 0, 255));
         uint8_t b = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][2], 0, 255));
-        basePalette_[idx] = (0xFFu << 24) |
-                            (static_cast<uint32_t>(b) << 16) |
-                            (static_cast<uint32_t>(g) << 8) |
-                            static_cast<uint32_t>(r);
+        uint32_t col = (0xFFu << 24) |
+                       (static_cast<uint32_t>(b) << 16) |
+                       (static_cast<uint32_t>(g) << 8) |
+                       static_cast<uint32_t>(r);
+        if (basePalette_[idx] != col) {
+            basePalette_[idx] = col;
+            changed = true;
+        }
         if (paletteGroup >= 1 && paletteGroup <= 3) {
             paletteGroup_[idx] = static_cast<uint8_t>(paletteGroup);
         }
@@ -1346,27 +1406,34 @@ void GLRenderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette
     basePalette_[0] = 0x00000000u;
 
     // If landscape palette changed, mark landscapes for refresh
-    if (paletteGroup == 3 || paletteGroup == 0) {
+    if (changed && (paletteGroup == 3 || paletteGroup == 0)) {
         for (int i = 1; i < 4; ++i) {
-            if (lands_[i].img) lands_[i].dirtyAll = true;
+            if (lands_[i].img) lands_[i].dirty.MarkAll();
         }
     }
 }
 
 void GLRenderer::SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index <= 0 || index >= 256) return;
-    basePalette_[index] = (0xFFu << 24) |
-                          (static_cast<uint32_t>(b) << 16) |
-                          (static_cast<uint32_t>(g) << 8) |
-                          static_cast<uint32_t>(r);
+    uint32_t col = (0xFFu << 24) |
+                   (static_cast<uint32_t>(b) << 16) |
+                   (static_cast<uint32_t>(g) << 8) |
+                   static_cast<uint32_t>(r);
+    if (basePalette_[index] == col) return;
+    basePalette_[index] = col;
     for (int i = 1; i < 4; ++i) {
-        if (lands_[i].img) lands_[i].dirtyAll = true;
+        if (lands_[i].img) lands_[i].dirty.MarkAll();
     }
 }
 
 void GLRenderer::SetFadeState(float fadeBlack, float flashWhite) {
-    fadeBlack_ = std::clamp(fadeBlack, 0.0f, 1.0f);
-    flashWhite_ = std::clamp(flashWhite, 0.0f, 1.0f);
+    float nf = std::clamp(fadeBlack, 0.0f, 1.0f);
+    float nw = std::clamp(flashWhite, 0.0f, 1.0f);
+    if (nf != fadeBlack_ || nw != flashWhite_) {
+        FlushQuadBatch();
+        fadeBlack_ = nf;
+        flashWhite_ = nw;
+    }
 }
 
 void GLRenderer::RegisterTrueColorBitmap(W2::BitmapImage* bmp, TrueColorBitmap&& data) {
@@ -1393,6 +1460,7 @@ bool GLRenderer::LoadSpriteFromStream(int paletteGroup, int bankId, int spriteId
     if (!LoadSpriteFromW2Stream(w2Stream, paletteGroup, bankId, *spr)) {
         return false;
     }
+    if (spriteId == kDebrisSpriteId) largeDebris_ = IsLargeDebrisSprite(*spr);
     sprites_[spriteId] = std::move(spr);
     return true;
 }
@@ -1403,6 +1471,7 @@ bool GLRenderer::LoadSpriteFromFile(int paletteGroup, int bankId, int spriteId, 
     if (!LoadSpriteFromDiskFile(filename, paletteGroup, bankId, *spr)) {
         return false;
     }
+    if (spriteId == kDebrisSpriteId) largeDebris_ = IsLargeDebrisSprite(*spr);
     sprites_[spriteId] = std::move(spr);
     return true;
 }
@@ -1415,11 +1484,13 @@ bool GLRenderer::GetSpriteInfo(int spriteId, uint32_t* outSpeed, int* outFlags, 
 
 bool GLRenderer::DestroySprite(int spriteId) {
     if (spriteId < 1 || spriteId >= 1024 || !sprites_[spriteId]) return false;
+    FlushQuadBatch();
     if (initialized_ && hdc_ && hglrc_) {
-        wglMakeCurrent(hdc_, hglrc_);
+        EnsureGLContextCurrent();
         sprites_[spriteId]->ReleaseTextures();
     }
     sprites_[spriteId].reset();
+    if (spriteId == kDebrisSpriteId) largeDebris_ = false;
     return true;
 }
 
@@ -1446,7 +1517,7 @@ bool GLRenderer::CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::Bitmap
     slot.height = landImg->height;
     slot.texWidth = AlignTexDim(slot.width);
     slot.texHeight = AlignTexDim(slot.height);
-    slot.dirtyAll = true;
+    slot.dirty.MarkAll();
 
     const size_t pixelCount = static_cast<size_t>(slot.width) * static_cast<size_t>(slot.height);
     auto tcIt = trueColorBitmaps_.find(landImg);
@@ -1501,23 +1572,7 @@ bool GLRenderer::CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::Bitmap
     return true;
 }
 
-void GLRenderer::RefreshLandscapeIfDirty(int landId) {
-    if (IsFrameSuspended()) return;
-    LandSlot& slot = lands_[landId];
-    if (!slot.dirtyAll || !slot.img || !slot.img->pixels || !slot.tex) return;
-    slot.dirtyAll = false;
-    UpdateLandscape(landId, 0, 0, slot.width, slot.height);
-}
-
-void GLRenderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
-    if (!initialized_ || landId < 1 || landId >= 4) return;
-    LandSlot& slot = lands_[landId];
-    if (IsFrameSuspended()) {
-        slot.dirtyAll = true;
-        return;
-    }
-    if (!slot.img || !slot.img->pixels || !slot.tex) return;
-
+void GLRenderer::UploadLandscapeRect(LandSlot& slot, int x0, int y0, int x1, int y1) {
     x0 = std::clamp(x0, 0, slot.width);
     y0 = std::clamp(y0, 0, slot.height);
     x1 = std::clamp(x1, 0, slot.width);
@@ -1573,23 +1628,113 @@ void GLRenderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
         }
     }
 
-    wglMakeCurrent(hdc_, hglrc_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, scratchRGBA_.data());
+}
+
+void GLRenderer::RefreshLandscapeIfDirty(int landId) {
+    if (IsFrameSuspended()) return;
+    LandSlot& slot = lands_[landId];
+    if (!slot.dirty.IsDirty() || !slot.img || !slot.img->pixels || !slot.tex) return;
+
+    FlushQuadBatch();
+    EnsureGLContextCurrent();
     glBindTexture(GL_TEXTURE_2D, slot.tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, scratchRGBA_.data());
+
+    if (slot.dirty.IsDirtyAll()) {
+        UploadLandscapeRect(slot, 0, 0, slot.width, slot.height);
+    } else {
+        for (const DirtyRect& dr : slot.dirty.Rects()) {
+            UploadLandscapeRect(slot, dr.x0, dr.y0, dr.x1, dr.y1);
+        }
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
+    slot.dirty.Clear();
+}
+
+void GLRenderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
+    if (landId < 1 || landId >= 4) return;
+    LandSlot& slot = lands_[landId];
+    if (!slot.img || !slot.img->pixels) return;
+    slot.dirty.Add(x0, y0, x1, y1, slot.width, slot.height);
 }
 
 bool GLRenderer::DestroyLandscape(int landId) {
     if (landId < 1 || landId >= 4) return false;
     LandSlot& slot = lands_[landId];
     if (!slot.img && !slot.tex) return false;
+    FlushQuadBatch();
     if (slot.tex && initialized_ && hdc_ && hglrc_) {
-        wglMakeCurrent(hdc_, hglrc_);
+        EnsureGLContextCurrent();
         glDeleteTextures(1, &slot.tex);
     }
     slot = LandSlot{};
     return true;
+}
+
+void GLRenderer::FlushQuadBatch() {
+    if (!quadBatchOpen_ || quadBatchVerts_.empty() || backend_ == GLBackend::GL11) {
+        quadBatchVerts_.clear();
+        quadBatchOpen_ = false;
+        return;
+    }
+
+    EnsureGLContextCurrent();
+    const GLQuadBatchKey& key = quadBatchKey_;
+    if (worldFboActive_) {
+        glViewport(0, 0, worldFboW_, worldFboH_);
+    } else {
+        int vpPhysH = key.physicalSpace ? presentH_ : GetWorldPresentHeight();
+        glViewport(presentX_, presentY_ + (presentH_ - vpPhysH), presentW_, vpPhysH);
+    }
+    if (!key.customScissor) {
+        ApplyScissor();
+    }
+
+    GL::UseProgram(texProg_);
+    GL::Uniform2f(texLocViewport_, key.vpW, key.vpH);
+    GL::Uniform1i(texLocSampler_, 0);
+    GL::Uniform1f(texLocAlpha_, key.alpha);
+    GL::Uniform1f(texLocFadeBlack_, key.fadeBlack);
+    GL::Uniform1f(texLocFlashWhite_, key.flash);
+    GL::Uniform1i(texLocOpaque_, key.opaqueNoKey ? 1 : 0);
+    GL::Uniform1i(texLocFilterMode_, key.effectiveFilter);
+    GL::Uniform2f(texLocTexSize_, key.texW, key.texH);
+    GL::Uniform2f(texLocMaxTexel_, key.maxX, key.maxY);
+
+    GL::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, key.tex);
+
+    const size_t vertCount = quadBatchVerts_.size() / 4;
+    const GLsizeiptr dataBytes = static_cast<GLsizeiptr>(quadBatchVerts_.size() * sizeof(float));
+    if (vertCount > quadVboCapacityVerts_) {
+        quadVboCapacityVerts_ = vertCount;
+    }
+    const GLsizeiptr capBytes = static_cast<GLsizeiptr>(quadVboCapacityVerts_ * sizeof(float) * 4);
+
+    if (backend_ == GLBackend::GL33) {
+        GL::BindVertexArray(quadVao_);
+        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferData(GL_ARRAY_BUFFER, capBytes, nullptr, GL_STREAM_DRAW);
+        GL::BufferSubData(GL_ARRAY_BUFFER, 0, dataBytes, quadBatchVerts_.data());
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertCount));
+        GL::BindVertexArray(0);
+    } else {
+        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        GL::BufferData(GL_ARRAY_BUFFER, capBytes, nullptr, GL_STREAM_DRAW);
+        GL::BufferSubData(GL_ARRAY_BUFFER, 0, dataBytes, quadBatchVerts_.data());
+        GL::EnableVertexAttribArray(0);
+        GL::VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(0));
+        GL::EnableVertexAttribArray(1);
+        GL::VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(sizeof(float) * 2));
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertCount));
+        GL::DisableVertexAttribArray(1);
+        GL::DisableVertexAttribArray(0);
+        GL::BindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    quadBatchVerts_.clear();
+    quadBatchOpen_ = false;
 }
 
 void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, float y1,
@@ -1607,20 +1752,19 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
         BeginWorldFbo();
     }
 
-    if (worldFboActive_) {
-        glViewport(0, 0, worldFboW_, worldFboH_);
-    } else {
-        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
-        glViewport(presentX_, presentY_ + (presentH_ - vpPhysH), presentW_, vpPhysH);
-    }
-    if (!customScissor) {
-        ApplyScissor();
-    }
-
     float vpW = physicalSpace ? static_cast<float>(presentW_) : static_cast<float>(renderW_);
     float vpH = physicalSpace ? static_cast<float>(presentH_) : static_cast<float>(renderH_);
 
     if (backend_ == GLBackend::GL11) {
+        if (worldFboActive_) {
+            glViewport(0, 0, worldFboW_, worldFboH_);
+        } else {
+            int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
+            glViewport(presentX_, presentY_ + (presentH_ - vpPhysH), presentW_, vpPhysH);
+        }
+        if (!customScissor) {
+            ApplyScissor();
+        }
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         glOrtho(0.0, static_cast<double>(vpW), static_cast<double>(vpH), 0.0, -1.0, 1.0);
@@ -1678,22 +1822,32 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
 
     float maxX = (clampW > 0.0f) ? (clampW - 1.0f) : -1.0f;
     float maxY = (clampH > 0.0f) ? (clampH - 1.0f) : -1.0f;
-
     int effectiveFilter = (worldFboActive_ && filterMode == 1) ? 2 : filterMode;
 
-    GL::UseProgram(texProg_);
-    GL::Uniform2f(texLocViewport_, vpW, vpH);
-    GL::Uniform1i(texLocSampler_, 0);
-    GL::Uniform1f(texLocAlpha_, alpha);
-    GL::Uniform1f(texLocFadeBlack_, fadeBlack_);
-    GL::Uniform1f(texLocFlashWhite_, (paletteGroup == 2) ? flashWhite_ : 0.0f);
-    GL::Uniform1i(texLocOpaque_, opaqueNoKey ? 1 : 0);
-    GL::Uniform1i(texLocFilterMode_, effectiveFilter);
-    GL::Uniform2f(texLocTexSize_, texW, texH);
-    GL::Uniform2f(texLocMaxTexel_, maxX, maxY);
+    GLQuadBatchKey key;
+    key.tex = tex;
+    key.vpW = vpW;
+    key.vpH = vpH;
+    key.alpha = alpha;
+    key.fadeBlack = fadeBlack_;
+    key.flash = (paletteGroup == 2) ? flashWhite_ : 0.0f;
+    key.effectiveFilter = effectiveFilter;
+    key.texW = texW;
+    key.texH = texH;
+    key.maxX = maxX;
+    key.maxY = maxY;
+    key.opaqueNoKey = opaqueNoKey;
+    key.physicalSpace = physicalSpace;
+    key.customScissor = customScissor;
 
-    GL::ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex);
+    constexpr size_t kMaxBatchFloats = 1024 * 6 * 4;
+    if (quadBatchOpen_ && (!(key == quadBatchKey_) || quadBatchVerts_.size() + 24 > kMaxBatchFloats)) {
+        FlushQuadBatch();
+    }
+    if (!quadBatchOpen_) {
+        quadBatchKey_ = key;
+        quadBatchOpen_ = true;
+    }
 
     const float verts[24] = {
         x0, y0, u0, v0,
@@ -1703,25 +1857,7 @@ void GLRenderer::DrawTexturedQuad(GLuint tex, float x0, float y0, float x1, floa
         x1, y1, u1, v1,
         x0, y1, u0, v1,
     };
-
-    if (backend_ == GLBackend::GL33) {
-        GL::BindVertexArray(quadVao_);
-        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
-        GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        GL::BindVertexArray(0);
-    } else {
-        GL::BindBuffer(GL_ARRAY_BUFFER, quadVbo_);
-        GL::BufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
-        GL::EnableVertexAttribArray(0);
-        GL::VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(0));
-        GL::EnableVertexAttribArray(1);
-        GL::VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, reinterpret_cast<void*>(sizeof(float) * 2));
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        GL::DisableVertexAttribArray(1);
-        GL::DisableVertexAttribArray(0);
-        GL::BindBuffer(GL_ARRAY_BUFFER, 0);
-    }
+    quadBatchVerts_.insert(quadBatchVerts_.end(), verts, verts + 24);
 }
 
 void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
@@ -1729,6 +1865,8 @@ void GLRenderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int c
                                     uint32_t overrideColor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
     if (!EnsureFrameStarted()) return;
+
+    FlushQuadBatch();
 
     if (physicalSpace) {
         if (worldFboActive_) FlushWorldFbo();
@@ -1833,34 +1971,39 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
     int frameIdx = spr.SelectFrameIndex(frameFp);
     if (frameIdx < 0) return;
 
-    if (!spr.EnsureFrameUploaded(frameIdx, GetTextureFilterGL(), supportsNPOT_, clampWrapMode_)) return;
-    const SpriteFrame& fr = spr.frames[frameIdx];
-    if (fr.width <= 0 || fr.height <= 0 || !fr.texture) return;
+    const SpriteFrame& frMeta = spr.frames[frameIdx];
+    if (frMeta.width <= 0 || frMeta.height <= 0) return;
 
     const bool xFlip = (spriteIdAndFlags & 0x40000) != 0;
     const bool tileH = (spriteIdAndFlags & 0x10000) != 0;
-
-    float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
-    float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
-    float u0 = xFlip ? uMax : 0.0f;
-    float u1 = xFlip ? 0.0f : uMax;
-    bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
-    float cW = padded ? static_cast<float>(fr.width) : 0.0f;
-    float cH = padded ? static_cast<float>(fr.height) : 0.0f;
-
     int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
         float physFocusX = static_cast<float>(focusX_) * sx;
         float physFocusY = ComputeUIFocusY();
-        float relX = static_cast<float>(xFlip ? (fr.ox + (xFp >> 16) - fr.width)
-                                              : ((xFp >> 16) - fr.ox));
-        float relY = static_cast<float>((yFp >> 16) - fr.oy);
+        float relX = static_cast<float>(xFlip ? (frMeta.ox + (xFp >> 16) - frMeta.width)
+                                              : ((xFp >> 16) - frMeta.ox));
+        float relY = static_cast<float>((yFp >> 16) - frMeta.oy);
         float qx0 = physFocusX + relX * uiScaleX_;
         float qy0 = physFocusY + relY * uiScaleY_;
-        float qw = static_cast<float>(fr.width) * uiScaleX_;
-        float qh = static_cast<float>(fr.height) * uiScaleY_;
+        float qw = static_cast<float>(frMeta.width) * uiScaleX_;
+        float qh = static_cast<float>(frMeta.height) * uiScaleY_;
+
+        if (qy0 + qh <= 0.0f || qy0 >= static_cast<float>(presentH_)) return;
+        if (!tileH && (qx0 + qw <= 0.0f || qx0 >= static_cast<float>(presentW_))) return;
+
+        if (!spr.EnsureFrameUploaded(frameIdx, GetTextureFilterGL(), supportsNPOT_, clampWrapMode_)) return;
+        const SpriteFrame& fr = spr.frames[frameIdx];
+        if (!fr.texture) return;
+
+        float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
+        float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
+        float u0 = xFlip ? uMax : 0.0f;
+        float u1 = xFlip ? 0.0f : uMax;
+        bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
+        float cW = padded ? static_cast<float>(fr.width) : 0.0f;
+        float cH = padded ? static_cast<float>(fr.height) : 0.0f;
 
         if (tileH && qw > 0.5f) {
             float cLeft = static_cast<float>(clipX0_) * sx;
@@ -1890,23 +2033,51 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
 
     float fx = std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
     float fy = std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
-    float drawX = xFlip ? (static_cast<float>(fr.ox + focusX_ - fr.width) + fx)
-                        : (static_cast<float>(focusX_ - fr.ox) + fx);
-    float drawY = static_cast<float>(focusY_ - fr.oy) + fy;
-    float fw = static_cast<float>(fr.width);
-    float fh = static_cast<float>(fr.height);
+    float spriteAlpha = 1.0f;
+    if (largeDebris_ && spriteId == kDebrisSpriteId && gradDrawnThisFrame_) {
+        const float dy = (static_cast<float>(focusY_) + fy) - static_cast<float>(lastGradY0_ + 8);
+        if (dy <= 0.0f) return;
+        if (dy < kLargeDebrisFadePx) {
+            const float t = dy / kLargeDebrisFadePx;
+            spriteAlpha = t * t * (3.0f - 2.0f * t);
+        }
+    }
+    float drawX = xFlip ? (static_cast<float>(frMeta.ox + focusX_ - frMeta.width) + fx)
+                        : (static_cast<float>(focusX_ - frMeta.ox) + fx);
+    float drawY = static_cast<float>(focusY_ - frMeta.oy) + fy;
+    float fw = static_cast<float>(frMeta.width);
+    float fh = static_cast<float>(frMeta.height);
+
+    const float cullTop = static_cast<float>((worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_);
+    const float cullBot = static_cast<float>(clipY1_);
+    const float cullLeft = static_cast<float>(clipX0_);
+    const float cullRight = static_cast<float>(clipX1_);
+    if (drawY + fh <= cullTop || drawY >= cullBot) return;
+    if (!tileH && (drawX + fw <= cullLeft || drawX >= cullRight)) return;
+
+    if (!spr.EnsureFrameUploaded(frameIdx, GetTextureFilterGL(), supportsNPOT_, clampWrapMode_)) return;
+    const SpriteFrame& fr = spr.frames[frameIdx];
+    if (!fr.texture) return;
+
+    float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
+    float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
+    float u0 = xFlip ? uMax : 0.0f;
+    float u1 = xFlip ? 0.0f : uMax;
+    bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
+    float cW = padded ? static_cast<float>(fr.width) : 0.0f;
+    float cH = padded ? static_cast<float>(fr.height) : 0.0f;
 
     if (tileH) {
         float x = drawX;
-        float c0 = static_cast<float>(clipX0_);
-        float c1 = static_cast<float>(clipX1_);
+        float c0 = cullLeft;
+        float c1 = cullRight;
         while (x < c0) x += fw;
         while (x > c0) x -= fw;
         while (x < c1) {
             DrawTexturedQuad(fr.texture,
                              x, drawY, x + fw, drawY + fh,
                              u0, 0.0f, u1, vMax,
-                             spr.paletteGroup, 1.0f, false,
+                             spr.paletteGroup, spriteAlpha, false,
                              filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
                              false, false, cW, cH);
             x += fw;
@@ -1915,7 +2086,7 @@ void GLRenderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp)
         DrawTexturedQuad(fr.texture,
                          drawX, drawY, drawX + fw, drawY + fh,
                          u0, 0.0f, u1, vMax,
-                         spr.paletteGroup, 1.0f, false,
+                         spr.paletteGroup, spriteAlpha, false,
                          filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
                          false, false, cW, cH);
     }
@@ -1938,6 +2109,34 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
     int cw = cSx1 - cSx0;
     int ch = cSy1 - cSy0;
     if (cw <= 0 || ch <= 0) return;
+
+    float drawX = 0.0f, drawY = 0.0f;
+    float qx0 = 0.0f, qy0 = 0.0f, qx1 = 0.0f, qy1 = 0.0f;
+    if (uiMode_) {
+        float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
+        float physFocusX = static_cast<float>(focusX_) * sx;
+        float physFocusY = ComputeUIFocusY();
+        float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
+        float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
+        qx0 = physFocusX + relX * uiScaleX_;
+        qy0 = physFocusY + relY * uiScaleY_;
+        qx1 = physFocusX + (relX + static_cast<float>(cw)) * uiScaleX_;
+        qy1 = physFocusY + (relY + static_cast<float>(ch)) * uiScaleY_;
+        if (qx1 <= 0.0f || qx0 >= static_cast<float>(presentW_) ||
+            qy1 <= 0.0f || qy0 >= static_cast<float>(presentH_)) {
+            return;
+        }
+    } else {
+        drawX = static_cast<float>((sx0 - sx1) / 2 + focusX_ + (cSx0 - sx0)) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
+        drawY = static_cast<float>((sy0 - sy1) / 2 + focusY_ + (cSy0 - sy0)) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
+        const float cullTop = static_cast<float>((worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_);
+        if (drawX + static_cast<float>(cw) <= static_cast<float>(clipX0_) || drawX >= static_cast<float>(clipX1_) ||
+            drawY + static_cast<float>(ch) <= cullTop || drawY >= static_cast<float>(clipY1_)) {
+            return;
+        }
+    }
+
+    FlushQuadBatch();
 
     bool opaque = (flags & 0x400000) != 0;
     bool translucent = (flags & 0x800000) != 0;
@@ -1962,7 +2161,7 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
         }
     }
 
-    wglMakeCurrent(hdc_, hglrc_);
+    EnsureGLContextCurrent();
     if (!dynBmpTex_) {
         glGenTextures(1, &dynBmpTex_);
         glBindTexture(GL_TEXTURE_2D, dynBmpTex_);
@@ -1989,16 +2188,6 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
     int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
-        float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = ComputeUIFocusY();
-        float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
-        float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
-        float qx0 = physFocusX + relX * uiScaleX_;
-        float qy0 = physFocusY + relY * uiScaleY_;
-        float qx1 = physFocusX + (relX + static_cast<float>(cw)) * uiScaleX_;
-        float qy1 = physFocusY + (relY + static_cast<float>(ch)) * uiScaleY_;
-
         DrawTexturedQuad(dynBmpTex_,
                          qx0, qy0, qx1, qy1,
                          0.0f, 0.0f, u1, v1,
@@ -2007,9 +2196,6 @@ void GLRenderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
                          true, false, static_cast<float>(cw), static_cast<float>(ch));
         return;
     }
-
-    float drawX = static_cast<float>((sx0 - sx1) / 2 + focusX_ + (cSx0 - sx0)) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
-    float drawY = static_cast<float>((sy0 - sy1) / 2 + focusY_ + (cSy0 - sy0)) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
 
     DrawTexturedQuad(dynBmpTex_,
                      drawX, drawY,
@@ -2024,6 +2210,7 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int cha
     if (IsFrameSuspended()) return;
     if (!initialized_ || !img || !img->pixels || img->bitDepth != 8) return;
     if (!EnsureFrameStarted()) return;
+    FlushQuadBatch();
     if (worldFboActive_) FlushWorldFbo();
     int bw = img->width;
     int bh = img->height;
@@ -2039,7 +2226,7 @@ void GLRenderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int cha
         }
     }
 
-    wglMakeCurrent(hdc_, hglrc_);
+    EnsureGLContextCurrent();
     if (!dynBmpTex_) {
         glGenTextures(1, &dynBmpTex_);
         glBindTexture(GL_TEXTURE_2D, dynBmpTex_);
@@ -2187,6 +2374,8 @@ void GLRenderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
     if (gw <= 0 || gh <= 0) return;
 
     if (cachedGradBmp_ != gradImg || !gradTex_) {
+        FlushQuadBatch();
+        EnsureGLContextCurrent();
         cachedGradBmp_ = gradImg;
         auto it = trueColorBitmaps_.find(gradImg);
         const bool hasTrue = (it != trueColorBitmaps_.end() &&
@@ -2266,11 +2455,28 @@ void GLRenderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
     float u1 = GetConfig().smoothSkyGradient ? 1.0f : (static_cast<float>(renderW_) / static_cast<float>(gradTexW_));
     float v1 = static_cast<float>(gh) / static_cast<float>(gradTexH_);
 
+    bool drewUpperSky = false;
+    if (largeDebris_ && gradTopColorIdx_ >= 0) {
+        if (y0 > 0.0f) {
+            const float rw = static_cast<float>(renderW_);
+            const float topY1 = y0 + 1.0f;
+            const float skyVerts[12] = {
+                0.0f, 0.0f,   rw, 0.0f,   rw, topY1,
+                0.0f, 0.0f,   rw, topY1,  0.0f, topY1
+            };
+            DrawSolidTriangles(skyVerts, 6, gradTopColorIdx_, false, false, gradTopTrueColor_);
+        }
+        drewUpperSky = true;
+    }
+
     DrawTexturedQuad(gradTex_,
                      0.0f, y0, static_cast<float>(renderW_), y1,
                      0.0f, 0.0f, u1, v1,
                      3, 1.0f, true,
                      0, static_cast<float>(gradTexW_), static_cast<float>(gradTexH_));
+
+    gradDrawnThisFrame_ = true;
+    skyUpperDrawnThisFrame_ = drewUpperSky;
 }
 
 void GLRenderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
@@ -2287,12 +2493,17 @@ void GLRenderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
     float fx1 = static_cast<float>(rx1);
     float fy1 = static_cast<float>(ry1);
     uint32_t overrideColor = 0;
-    if (!uiMode_ && gradTopTrueColor_ != 0 && colorIdx == gradTopColorIdx_ &&
+    if (!uiMode_ && colorIdx == gradTopColorIdx_ &&
         rx0 <= clipX0_ && rx1 >= clipX1_ && ry0 <= clipY0_) {
-        overrideColor = gradTopTrueColor_;
-        if (ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
-            fy1 = std::min(fy1, static_cast<float>(lastGradY0_) + 1.0f);
-            if (fy1 <= fy0) return;
+        if (skyUpperDrawnThisFrame_ && ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
+            return;
+        }
+        if (gradTopTrueColor_ != 0) {
+            overrideColor = gradTopTrueColor_;
+            if (ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
+                fy1 = std::min(fy1, static_cast<float>(lastGradY0_) + 1.0f);
+                if (fy1 <= fy0) return;
+            }
         }
     }
     const float verts[12] = {
@@ -2373,16 +2584,23 @@ void GLRenderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
 bool GLRenderer::Flip() {
     const bool suspended = IsFrameSuspended();
     if (initialized_ && hdc_ && hglrc_ && !suspended) {
-        wglMakeCurrent(hdc_, hglrc_);
+        EnsureGLContextCurrent();
+        FlushQuadBatch();
         FlushWorldFbo();
         EnsureWaterExtensionDrawn();
+        FlushQuadBatch();
         SwapBuffers(hdc_);
+    } else {
+        quadBatchVerts_.clear();
+        quadBatchOpen_ = false;
     }
     worldFboActive_ = false;
     worldFboFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     needsFrameClear_ = true;
     ResetFramePresentation();
     return suspended;

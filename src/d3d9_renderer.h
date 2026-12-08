@@ -113,7 +113,14 @@ private:
     IDirect3DTexture9* CreateGpuTextureFromPixels(int w, int h, const uint32_t* bgraPixels);
     bool EnsureSpriteFrameUploaded(TrueColorSprite& spr, int frameIndex);
     void ReleaseSpriteTextures(TrueColorSprite& spr);
+    struct LandSlot;
+    void UploadLandscapeRect(LandSlot& slot, int x0, int y0, int x1, int y1,
+                             IDirect3DSurface9* srcSurf, IDirect3DSurface9* dstSurf);
     void RefreshLandscapeIfDirty(int landId);
+    void FlushQuadBatch();
+    void InvalidateStateCache();
+    void SetCachedViewport(const D3DVIEWPORT9& vp);
+    void SetCachedScissor(bool enabled, const RECT* rect);
     int AlignTexDim(int dim) const;
     D3DTEXTUREFILTERTYPE GetTextureFilterD3D() const;
 
@@ -214,6 +221,9 @@ private:
     int gradTopColorIdx_ = -1;
     uint32_t gradTopTrueColor_ = 0;
     int lastGradY0_ = 0;
+    bool largeDebris_ = false;
+    bool gradDrawnThisFrame_ = false;
+    bool skyUpperDrawnThisFrame_ = false;
 
     // Smooth underwater depth-fade texture (1x64 alpha ramp into water fill color)
     IDirect3DTexture9* waterFadeTex_ = nullptr;
@@ -238,13 +248,79 @@ private:
         int texHeight = 0;
         IDirect3DTexture9* sysTex = nullptr;
         IDirect3DTexture9* tex = nullptr;
-        bool dirtyAll = false;
+        DirtyRectQueue dirty;
         std::vector<uint32_t> trueColorPixels; // BGRA, width * height (empty if standard 8-bit)
         std::vector<uint8_t> origIndices;      // width * height snapshot of landImg->pixels at creation
         std::vector<uint8_t> origMaskBits;     // fgMask->strideBytes * height snapshot at creation
         int maskStrideBytes = 0;
     };
     LandSlot lands_[4];
+
+    // Batched textured-quad vertex buffer & state cache (SM 2.0 / 3.0 path)
+    struct BatchVert {
+        float x, y;
+        float u, v;
+    };
+    struct QuadBatchKey {
+        IDirect3DTexture9* tex = nullptr;
+        IDirect3DVertexShader9* vs = nullptr;
+        IDirect3DPixelShader9* ps = nullptr;
+        D3DTEXTUREFILTERTYPE sampFilt = D3DTEXF_POINT;
+        D3DTEXTUREADDRESS addrU = D3DTADDRESS_CLAMP;
+        float vpW = 0.0f;
+        float vpH = 0.0f;
+        float alpha = 1.0f;
+        float fadeBlack = 0.0f;
+        float flash = 0.0f;
+        float texW = 0.0f;
+        float texH = 0.0f;
+        float minU = 0.0f;
+        float minV = 0.0f;
+        float maxU = 1.0f;
+        float maxV = 1.0f;
+        bool opaqueNoKey = false;
+        bool physicalSpace = false;
+        bool customScissor = false;
+
+        bool operator==(const QuadBatchKey& o) const {
+            return tex == o.tex && vs == o.vs && ps == o.ps &&
+                   sampFilt == o.sampFilt && addrU == o.addrU &&
+                   vpW == o.vpW && vpH == o.vpH &&
+                   alpha == o.alpha && fadeBlack == o.fadeBlack && flash == o.flash &&
+                   texW == o.texW && texH == o.texH &&
+                   minU == o.minU && minV == o.minV && maxU == o.maxU && maxV == o.maxV &&
+                   opaqueNoKey == o.opaqueNoKey && physicalSpace == o.physicalSpace &&
+                   customScissor == o.customScissor;
+        }
+    };
+    std::vector<BatchVert> quadBatchVerts_;
+    QuadBatchKey quadBatchKey_;
+    bool quadBatchOpen_ = false;
+    std::vector<BatchVert> solidPosUvVerts_;
+
+    // Lightweight D3D9 pipeline state cache
+    bool vpCacheValid_ = false;
+    D3DVIEWPORT9 cachedVp_ = {};
+    bool scissorCacheValid_ = false;
+    bool cachedScissorEnabled_ = false;
+    RECT cachedScissorRect_ = {};
+    IDirect3DTexture9* cachedTex_ = nullptr;
+    D3DTEXTUREFILTERTYPE cachedFilt_ = D3DTEXF_NONE;
+    D3DTEXTUREADDRESS cachedAddrU_ = static_cast<D3DTEXTUREADDRESS>(0);
+    bool cachedSamplerInit_ = false;
+    IDirect3DVertexShader9* cachedVS_ = nullptr;
+    IDirect3DPixelShader9* cachedPS_ = nullptr;
+    bool cachedDeclSet_ = false;
+    bool cachedBlendEnabled_ = false;
+    bool cachedBlendValid_ = false;
+    float cachedVsConst_[4] = {};
+    float cachedPsParams_[4] = {};
+    float cachedPsTexSz_[4] = {};
+    float cachedPsClamp_[4] = {};
+    bool cachedVsConstValid_ = false;
+    bool cachedPsParamsValid_ = false;
+    bool cachedPsTexSzValid_ = false;
+    bool cachedPsClampValid_ = false;
 
     // Captured true-color bitmaps from load_bitmap
     std::unordered_map<W2::BitmapImage*, TrueColorBitmap> trueColorBitmaps_;

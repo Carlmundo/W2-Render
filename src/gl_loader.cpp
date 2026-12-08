@@ -10,6 +10,7 @@ static bool g_opengl32Loaded = false;
 PFNWGLCREATECONTEXTPROC                  p_wglCreateContext = nullptr;
 PFNWGLDELETECONTEXTPROC                  p_wglDeleteContext = nullptr;
 PFNWGLMAKECURRENTPROC                    p_wglMakeCurrent = nullptr;
+PFNWGLGETCURRENTCONTEXTPROC              p_wglGetCurrentContext = nullptr;
 PFNWGLGETPROCADDRESSPROC                 p_wglGetProcAddress = nullptr;
 
 PFNGLALPHAFUNCPROC                       p_glAlphaFunc = nullptr;
@@ -95,10 +96,11 @@ bool LoadOpengl32() {
     var = reinterpret_cast<type>(GetProcAddress(g_opengl32Dll, name)); \
     if (!var) { W2Render::Log("Missing opengl32.dll export: %s", name); return false; }
 
-    LOAD_GL11(p_wglCreateContext,  PFNWGLCREATECONTEXTPROC,  "wglCreateContext");
-    LOAD_GL11(p_wglDeleteContext,  PFNWGLDELETECONTEXTPROC,  "wglDeleteContext");
-    LOAD_GL11(p_wglMakeCurrent,    PFNWGLMAKECURRENTPROC,    "wglMakeCurrent");
-    LOAD_GL11(p_wglGetProcAddress, PFNWGLGETPROCADDRESSPROC, "wglGetProcAddress");
+    LOAD_GL11(p_wglCreateContext,     PFNWGLCREATECONTEXTPROC,     "wglCreateContext");
+    LOAD_GL11(p_wglDeleteContext,     PFNWGLDELETECONTEXTPROC,     "wglDeleteContext");
+    LOAD_GL11(p_wglMakeCurrent,       PFNWGLMAKECURRENTPROC,       "wglMakeCurrent");
+    LOAD_GL11(p_wglGetCurrentContext, PFNWGLGETCURRENTCONTEXTPROC, "wglGetCurrentContext");
+    LOAD_GL11(p_wglGetProcAddress,    PFNWGLGETPROCADDRESSPROC,    "wglGetProcAddress");
 
     LOAD_GL11(p_glAlphaFunc,       PFNGLALPHAFUNCPROC,       "glAlphaFunc");
     LOAD_GL11(p_glBegin,           PFNGLBEGINPROC,           "glBegin");

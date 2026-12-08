@@ -1,11 +1,117 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 #include "config.h"
 #include "w2_abi.h"
 
 namespace W2Render {
+
+struct DirtyRect {
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+
+    int64_t Area() const {
+        return static_cast<int64_t>(x1 - x0) * static_cast<int64_t>(y1 - y0);
+    }
+};
+
+// Coalesces per-crater UpdateLandscape calls across simulation ticks so dense
+// multi-cluster explosions upload merged dirty regions once per rendered frame.
+class DirtyRectQueue {
+public:
+    static constexpr int kMaxRects = 8;
+    static constexpr int kMergePad = 32;
+
+    void Clear() {
+        dirtyAll_ = false;
+        rects_.clear();
+    }
+
+    void MarkAll() {
+        dirtyAll_ = true;
+        rects_.clear();
+    }
+
+    bool IsDirty() const { return dirtyAll_ || !rects_.empty(); }
+    bool IsDirtyAll() const { return dirtyAll_; }
+    const std::vector<DirtyRect>& Rects() const { return rects_; }
+
+    void Add(int x0, int y0, int x1, int y1, int width, int height) {
+        if (dirtyAll_ || width <= 0 || height <= 0) return;
+        x0 = std::clamp(x0, 0, width);
+        y0 = std::clamp(y0, 0, height);
+        x1 = std::clamp(x1, 0, width);
+        y1 = std::clamp(y1, 0, height);
+        if (x1 <= x0 || y1 <= y0) return;
+
+        DirtyRect r = { x0, y0, x1, y1 };
+
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            for (size_t i = 0; i < rects_.size(); ++i) {
+                const DirtyRect& e = rects_[i];
+                if (r.x0 <= e.x1 + kMergePad && r.x1 + kMergePad >= e.x0 &&
+                    r.y0 <= e.y1 + kMergePad && r.y1 + kMergePad >= e.y0) {
+                    r.x0 = std::min(r.x0, e.x0);
+                    r.y0 = std::min(r.y0, e.y0);
+                    r.x1 = std::max(r.x1, e.x1);
+                    r.y1 = std::max(r.y1, e.y1);
+                    rects_[i] = rects_.back();
+                    rects_.pop_back();
+                    merged = true;
+                    break;
+                }
+            }
+        }
+
+        rects_.push_back(r);
+
+        while (static_cast<int>(rects_.size()) > kMaxRects) {
+            size_t bestA = 0;
+            size_t bestB = 1;
+            int64_t bestCost = INT64_MAX;
+            for (size_t i = 0; i < rects_.size(); ++i) {
+                for (size_t j = i + 1; j < rects_.size(); ++j) {
+                    const int ux0 = std::min(rects_[i].x0, rects_[j].x0);
+                    const int uy0 = std::min(rects_[i].y0, rects_[j].y0);
+                    const int ux1 = std::max(rects_[i].x1, rects_[j].x1);
+                    const int uy1 = std::max(rects_[i].y1, rects_[j].y1);
+                    const int64_t unionArea = static_cast<int64_t>(ux1 - ux0) * static_cast<int64_t>(uy1 - uy0);
+                    const int64_t cost = unionArea - rects_[i].Area() - rects_[j].Area();
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        bestA = i;
+                        bestB = j;
+                    }
+                }
+            }
+            rects_[bestA].x0 = std::min(rects_[bestA].x0, rects_[bestB].x0);
+            rects_[bestA].y0 = std::min(rects_[bestA].y0, rects_[bestB].y0);
+            rects_[bestA].x1 = std::max(rects_[bestA].x1, rects_[bestB].x1);
+            rects_[bestA].y1 = std::max(rects_[bestA].y1, rects_[bestB].y1);
+            rects_[bestB] = rects_.back();
+            rects_.pop_back();
+        }
+
+        int64_t totalArea = 0;
+        for (const DirtyRect& dr : rects_) {
+            totalArea += dr.Area();
+        }
+        const int64_t fullArea = static_cast<int64_t>(width) * static_cast<int64_t>(height);
+        if (totalArea * 10 >= fullArea * 6) {
+            MarkAll();
+        }
+    }
+
+private:
+    bool dirtyAll_ = false;
+    std::vector<DirtyRect> rects_;
+};
 
 // Captured 24-bit RGB source data for BitmapImages loaded via load_bitmap
 struct TrueColorBitmap {

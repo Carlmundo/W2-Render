@@ -54,6 +54,7 @@ using GLintptr = ptrdiff_t;
 using PFNWGLCREATECONTEXTPROC = HGLRC (WINAPI*)(HDC);
 using PFNWGLDELETECONTEXTPROC = BOOL (WINAPI*)(HGLRC);
 using PFNWGLMAKECURRENTPROC = BOOL (WINAPI*)(HDC, HGLRC);
+using PFNWGLGETCURRENTCONTEXTPROC = HGLRC (WINAPI*)(void);
 using PFNWGLGETPROCADDRESSPROC = PROC (WINAPI*)(LPCSTR);
 
 using PFNGLALPHAFUNCPROC = void (APIENTRYP)(GLenum, GLclampf);
@@ -132,6 +133,7 @@ namespace GL {
 extern PFNWGLCREATECONTEXTPROC                  p_wglCreateContext;
 extern PFNWGLDELETECONTEXTPROC                  p_wglDeleteContext;
 extern PFNWGLMAKECURRENTPROC                    p_wglMakeCurrent;
+extern PFNWGLGETCURRENTCONTEXTPROC              p_wglGetCurrentContext;
 extern PFNWGLGETPROCADDRESSPROC                 p_wglGetProcAddress;
 
 extern PFNGLALPHAFUNCPROC                       p_glAlphaFunc;
@@ -213,10 +215,11 @@ void LoadOptionalSwapInterval();
 } // namespace GL
 
 #ifndef GL_LOADER_IMPL
-#define wglCreateContext  GL::p_wglCreateContext
-#define wglDeleteContext  GL::p_wglDeleteContext
-#define wglMakeCurrent    GL::p_wglMakeCurrent
-#define wglGetProcAddress GL::p_wglGetProcAddress
+#define wglCreateContext      GL::p_wglCreateContext
+#define wglDeleteContext      GL::p_wglDeleteContext
+#define wglMakeCurrent        GL::p_wglMakeCurrent
+#define wglGetCurrentContext  GL::p_wglGetCurrentContext
+#define wglGetProcAddress     GL::p_wglGetProcAddress
 
 #define glAlphaFunc       GL::p_glAlphaFunc
 #define glBegin           GL::p_glBegin

@@ -30,31 +30,33 @@ struct CapturedItem {
     int32_t zFp = 0;
     int32_t idKey = 0;    // spriteId (type 4), color (type 0/6/7)
     int32_t frameFp = 0;  // animation frame (type 4)
-    bool xFlip = false;   // horizontal flip bit (type 4)
     uintptr_t ptrKey = 0; // BitmapImage* (type 2)
 
     int32_t x = 0;
     int32_t y = 0;
     int32_t x2 = 0;       // type 0 fill3d x2
     int32_t y2 = 0;       // type 0 fill3d y2
-    std::vector<LinePt> pts; // type 6 / type 7 polylines
+    uint32_t ptsOffset = 0;     // offset into TickSnapshot::linePts
+    uint32_t prevPtsOffset = 0; // offset into g_prev.linePts when hasPrev
+    uint16_t ptsCount = 0;      // type 6 / type 7 polyline point count
+    uint8_t xFlip = 0;          // horizontal flip bit (type 4)
+    uint8_t hasPrev = 0;
 
     // Matched previous-tick state (precomputed once per 50 Hz tick)
-    bool hasPrev = false;
     int32_t prevX = 0;
     int32_t prevY = 0;
     int32_t prevX2 = 0;
     int32_t prevY2 = 0;
-    std::vector<LinePt> prevPts;
 };
 
 struct TickSnapshot {
     CameraState cam;
     std::vector<CapturedItem> items;
+    std::vector<LinePt> linePts;
 };
 
 struct MatchCandidate {
-    double distSq;
+    uint32_t distSq;
     int currIdx;
     int prevIdx;
 };
@@ -75,23 +77,127 @@ double g_tickPeriodSec = 0.020; // Worms 2 fixed 50 Hz (20 ms) simulation tick
 TickSnapshot g_prev;
 TickSnapshot g_curr;
 std::vector<SavedField> g_restoreBuf;
+std::vector<uint8_t> g_usedPrev;
+std::vector<uint8_t> g_usedCurr;
+std::vector<MatchCandidate> g_cands;
+std::vector<int> g_gridHeads;
+std::vector<uint16_t> g_bucketCounts;
+std::vector<int> g_gridNext;
+std::vector<int> g_crowdedCurr;
 bool g_loggedOnce = false;
+
+constexpr int kCellSizePx = 48;
+constexpr int64_t kMaxDistFp = static_cast<int64_t>(kCellSizePx) * 65536;
+constexpr uint32_t kMaxDistScaledSq = (kCellSizePx * 16) * (kCellSizePx * 16);
+constexpr uint16_t kCrowdedBucketThreshold = 32;
+constexpr int kMaxTopCandsPerItem = 4;
+constexpr int kMaxCrowdedCenterProbes = 24;
+constexpr int kMaxCrowdedNeighborProbes = 8;
 
 inline double ToPx(int32_t fp) {
     return static_cast<double>(fp) / 65536.0;
 }
 
-inline int32_t LerpFp(int32_t a, int32_t b, double t) {
-    double da = static_cast<double>(a);
-    double db = static_cast<double>(b);
-    return static_cast<int32_t>(std::llround(da + (db - da) * t));
+inline int32_t LerpFp(int32_t a, int32_t b, int32_t alphaFp) {
+    const int64_t diff = static_cast<int64_t>(b) - static_cast<int64_t>(a);
+    return a + static_cast<int32_t>((diff * alphaFp + 32768) >> 16);
 }
 
-void CaptureCommand(void* cmd, CapturedItem& out) {
+inline int FloorDivCell(int32_t fp) {
+    const int px = fp >> 16;
+    return (px >= 0) ? (px / kCellSizePx) : -(((-px) + (kCellSizePx - 1)) / kCellSizePx);
+}
+
+inline uint32_t HashSpatialKey(const CapturedItem& item, int cellX, int cellY) {
+    uint32_t h = static_cast<uint32_t>(item.type) * 0x9E3779B1u;
+    if (item.type == 2) {
+        h ^= static_cast<uint32_t>(item.ptrKey) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(item.zFp) * 0xC2B2AE3Du;
+    } else if (item.type == 4) {
+        h ^= static_cast<uint32_t>(item.idKey) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(item.zFp) * 0xC2B2AE3Du;
+        h ^= static_cast<uint32_t>(item.xFlip) * 0x27D4EB2Fu;
+    } else if (item.type == 0) {
+        h ^= static_cast<uint32_t>(item.idKey) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(item.zFp) * 0xC2B2AE3Du;
+    } else {
+        h ^= static_cast<uint32_t>(item.idKey) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(item.ptsCount) * 0xC2B2AE3Du;
+    }
+    h ^= static_cast<uint32_t>(cellX) * 0x165667B1u;
+    h ^= static_cast<uint32_t>(cellY) * 0xD3A2646Cu;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    return h;
+}
+
+inline bool ItemsCompatible(const CapturedItem& c, const CapturedItem& p) {
+    if (p.type != c.type) return false;
+    if (c.type == 2) {
+        return p.ptrKey == c.ptrKey && p.zFp == c.zFp;
+    }
+    if (c.type == 4) {
+        if (p.idKey != c.idKey || p.zFp != c.zFp || p.xFlip != c.xFlip) return false;
+        const uint16_t prevPhase = static_cast<uint16_t>(p.frameFp);
+        const uint16_t currPhase = static_cast<uint16_t>(c.frameFp);
+        return static_cast<int>(currPhase) + 0x4000 >= static_cast<int>(prevPhase);
+    }
+    if (c.type == 0) {
+        return p.idKey == c.idKey && p.zFp == c.zFp;
+    }
+    return p.idKey == c.idKey && p.ptsCount == c.ptsCount && c.ptsCount > 0;
+}
+
+inline bool ComputeMatchDistSq(const TickSnapshot& prev, const TickSnapshot& curr,
+                               const CapturedItem& c, const CapturedItem& p,
+                               uint32_t& outDistSq) {
+    if (c.type == 6 || c.type == 7) {
+        uint64_t sumSq = 0;
+        const LinePt* cPts = curr.linePts.data() + c.ptsOffset;
+        const LinePt* pPts = prev.linePts.data() + p.ptsOffset;
+        for (uint16_t k = 0; k < c.ptsCount; ++k) {
+            const int64_t dxFp = static_cast<int64_t>(cPts[k].x) - static_cast<int64_t>(pPts[k].x);
+            if (dxFp < -kMaxDistFp || dxFp > kMaxDistFp) return false;
+            const int64_t dyFp = static_cast<int64_t>(cPts[k].y) - static_cast<int64_t>(pPts[k].y);
+            if (dyFp < -kMaxDistFp || dyFp > kMaxDistFp) return false;
+            const int32_t dx = static_cast<int32_t>(dxFp >> 12);
+            const int32_t dy = static_cast<int32_t>(dyFp >> 12);
+            const uint32_t d2 = static_cast<uint32_t>(dx * dx + dy * dy);
+            if (d2 > kMaxDistScaledSq) return false;
+            sumSq += d2;
+        }
+        outDistSq = static_cast<uint32_t>(sumSq / c.ptsCount);
+        return true;
+    }
+
+    const int64_t dxFp = static_cast<int64_t>(c.x) - static_cast<int64_t>(p.x);
+    if (dxFp < -kMaxDistFp || dxFp > kMaxDistFp) return false;
+    const int64_t dyFp = static_cast<int64_t>(c.y) - static_cast<int64_t>(p.y);
+    if (dyFp < -kMaxDistFp || dyFp > kMaxDistFp) return false;
+    const int32_t dx = static_cast<int32_t>(dxFp >> 12);
+    const int32_t dy = static_cast<int32_t>(dyFp >> 12);
+    const uint32_t d2 = static_cast<uint32_t>(dx * dx + dy * dy);
+    if (d2 > kMaxDistScaledSq) return false;
+    outDistSq = d2;
+    return true;
+}
+
+void CaptureCommand(void* cmd, CapturedItem& out, std::vector<LinePt>& linePts) {
     out.type = W2::Field<int32_t>(cmd, 0);
-    out.hasPrev = false;
-    out.pts.clear();
-    out.prevPts.clear();
+    out.zFp = 0;
+    out.idKey = 0;
+    out.frameFp = 0;
+    out.ptrKey = 0;
+    out.x = 0;
+    out.y = 0;
+    out.x2 = 0;
+    out.y2 = 0;
+    out.ptsOffset = 0;
+    out.prevPtsOffset = 0;
+    out.ptsCount = 0;
+    out.xFlip = 0;
+    out.hasPrev = 0;
 
     switch (out.type) {
         case 0: // fill3d (water fill rect)
@@ -116,7 +222,7 @@ void CaptureCommand(void* cmd, CapturedItem& out) {
             out.zFp = W2::Field<int32_t>(cmd, 0x14);
             int32_t idAndFlags = W2::Field<int32_t>(cmd, 0x1C);
             out.idKey = idAndFlags & 0xFFFF;
-            out.xFlip = (idAndFlags & 0x40000) != 0;
+            out.xFlip = (idAndFlags & 0x40000) != 0 ? 1 : 0;
             out.frameFp = W2::Field<int32_t>(cmd, 0x20);
             break;
         }
@@ -125,14 +231,15 @@ void CaptureCommand(void* cmd, CapturedItem& out) {
             int count = W2::Field<int32_t>(cmd, 0x08);
             out.idKey = W2::Field<int32_t>(cmd, 0x0C);
             if (count > 0 && count <= 256) {
-                out.pts.resize(static_cast<size_t>(count));
+                out.ptsOffset = static_cast<uint32_t>(linePts.size());
+                out.ptsCount = static_cast<uint16_t>(count);
                 auto* raw = reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(cmd) + 0x10);
                 for (int i = 0; i < count; ++i) {
-                    out.pts[i] = { raw[i * 3 + 0], raw[i * 3 + 1], raw[i * 3 + 2] };
+                    linePts.push_back({ raw[i * 3 + 0], raw[i * 3 + 1], raw[i * 3 + 2] });
                 }
-                out.x = out.pts[0].x;
-                out.y = out.pts[0].y;
-                out.zFp = out.pts[0].z;
+                out.x = linePts[out.ptsOffset].x;
+                out.y = linePts[out.ptsOffset].y;
+                out.zFp = linePts[out.ptsOffset].z;
             }
             break;
         }
@@ -141,14 +248,15 @@ void CaptureCommand(void* cmd, CapturedItem& out) {
             int count = W2::Field<int32_t>(cmd, 0x08);
             out.idKey = W2::Field<int32_t>(cmd, 0x0C) ^ (W2::Field<int32_t>(cmd, 0x10) << 8);
             if (count > 0 && count <= 256) {
-                out.pts.resize(static_cast<size_t>(count));
+                out.ptsOffset = static_cast<uint32_t>(linePts.size());
+                out.ptsCount = static_cast<uint16_t>(count);
                 auto* raw = reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(cmd) + 0x14);
                 for (int i = 0; i < count; ++i) {
-                    out.pts[i] = { raw[i * 3 + 0], raw[i * 3 + 1], raw[i * 3 + 2] };
+                    linePts.push_back({ raw[i * 3 + 0], raw[i * 3 + 1], raw[i * 3 + 2] });
                 }
-                out.x = out.pts[0].x;
-                out.y = out.pts[0].y;
-                out.zFp = out.pts[0].z;
+                out.x = linePts[out.ptsOffset].x;
+                out.y = linePts[out.ptsOffset].y;
+                out.zFp = linePts[out.ptsOffset].z;
             }
             break;
         }
@@ -175,9 +283,23 @@ void CaptureSnapshot(void* camera, void* const* worldCalls, int worldCount, Tick
     out.cam.z = W2::Field<int32_t>(camera, 0x08);
     out.cam.focal = W2::Field<int32_t>(camera, 0x0C);
 
+    out.linePts.clear();
     out.items.resize(static_cast<size_t>(worldCount));
     for (int i = 0; i < worldCount; ++i) {
-        CaptureCommand(worldCalls[i], out.items[i]);
+        CaptureCommand(worldCalls[i], out.items[i], out.linePts);
+    }
+}
+
+inline void AssignMatch(const TickSnapshot& prev, TickSnapshot& curr, int ciIdx, int piIdx) {
+    CapturedItem& ci = curr.items[ciIdx];
+    const CapturedItem& pi = prev.items[piIdx];
+    ci.hasPrev = 1;
+    ci.prevX = pi.x;
+    ci.prevY = pi.y;
+    ci.prevX2 = pi.x2;
+    ci.prevY2 = pi.y2;
+    if (pi.ptsCount > 0 && pi.ptsCount == ci.ptsCount) {
+        ci.prevPtsOffset = pi.ptsOffset;
     }
 }
 
@@ -186,86 +308,171 @@ void MatchSnapshots(const TickSnapshot& prev, TickSnapshot& curr) {
     const int nCurr = static_cast<int>(curr.items.size());
     if (nPrev == 0 || nCurr == 0) return;
 
-    std::vector<uint8_t> usedPrev(static_cast<size_t>(nPrev), 0);
-    std::vector<uint8_t> usedCurr(static_cast<size_t>(nCurr), 0);
-    std::vector<MatchCandidate> cands;
-    cands.reserve(static_cast<size_t>(nCurr) * 2);
+    g_usedPrev.assign(static_cast<size_t>(nPrev), 0);
+    g_usedCurr.assign(static_cast<size_t>(nCurr), 0);
+    g_cands.clear();
+    g_crowdedCurr.clear();
 
-    auto assignBest = [&](const std::vector<MatchCandidate>& list) {
-        for (const MatchCandidate& c : list) {
-            if (usedCurr[c.currIdx] || usedPrev[c.prevIdx]) continue;
-            usedCurr[c.currIdx] = 1;
-            usedPrev[c.prevIdx] = 1;
-            CapturedItem& ci = curr.items[c.currIdx];
-            const CapturedItem& pi = prev.items[c.prevIdx];
-            ci.hasPrev = true;
-            ci.prevX = pi.x;
-            ci.prevY = pi.y;
-            ci.prevX2 = pi.x2;
-            ci.prevY2 = pi.y2;
-            if (!pi.pts.empty() && pi.pts.size() == ci.pts.size()) {
-                ci.prevPts = pi.pts;
-            }
-        }
-    };
+    // Build flat spatial hash table over previous-tick items (cell size = 48 px = max match radius).
+    size_t tableSize = 1024;
+    const size_t minTable = static_cast<size_t>(nPrev) * 2;
+    while (tableSize < minTable && tableSize < (1u << 20)) {
+        tableSize <<= 1;
+    }
+    const uint32_t tableMask = static_cast<uint32_t>(tableSize - 1);
 
-    // Pass 1: Strict identity match (same type, same z layer, same spriteId / BitmapImage* / color)
-    // Max single-tick displacement: 48 px (covers fast bazooka/grenade/flying worms while rejecting teleports/wraps)
-    constexpr double kMaxDist1Sq = 48.0 * 48.0;
-    for (int ci = 0; ci < nCurr; ++ci) {
-        const CapturedItem& c = curr.items[ci];
-        if (c.type != 0 && c.type != 2 && c.type != 4 && c.type != 6 && c.type != 7) continue;
+    g_gridHeads.assign(tableSize, -1);
+    g_bucketCounts.assign(tableSize, 0);
+    g_gridNext.resize(static_cast<size_t>(nPrev));
 
-        for (int pi = 0; pi < nPrev; ++pi) {
-            const CapturedItem& p = prev.items[pi];
-            if (p.type != c.type) continue;
-
-            if (c.type == 2) {
-                // bitmap3d: exact BitmapImage* pointer + same z plane
-                if (p.ptrKey != c.ptrKey || p.zFp != c.zFp) continue;
-            } else if (c.type == 4) {
-                // sprite3d: exact spriteId, same z plane, and same facing direction.
-                // Skip interpolation on animation loop wrap-around (e.g. inchworm walk stride reset,
-                // where x jumps forward on the exact tick frameFp wraps back to 0 to keep body continuous).
-                if (p.idKey != c.idKey || p.zFp != c.zFp || p.xFlip != c.xFlip) continue;
-                uint16_t prevPhase = static_cast<uint16_t>(p.frameFp);
-                uint16_t currPhase = static_cast<uint16_t>(c.frameFp);
-                if (static_cast<int>(currPhase) + 0x4000 < static_cast<int>(prevPhase)) continue;
-            } else if (c.type == 0) {
-                // fill3d: exact color + same z plane
-                if (p.idKey != c.idKey || p.zFp != c.zFp) continue;
-            } else {
-                // polylines (type 6 / 7): exact point count & color
-                if (p.idKey != c.idKey || p.pts.size() != c.pts.size() || c.pts.empty()) continue;
-            }
-
-            double distSq = 0.0;
-            if (c.type == 6 || c.type == 7) {
-                double maxPtSq = 0.0;
-                double sumSq = 0.0;
-                for (size_t k = 0; k < c.pts.size(); ++k) {
-                    double dx = ToPx(c.pts[k].x - p.pts[k].x);
-                    double dy = ToPx(c.pts[k].y - p.pts[k].y);
-                    double d2 = dx * dx + dy * dy;
-                    sumSq += d2;
-                    if (d2 > maxPtSq) maxPtSq = d2;
-                }
-                if (maxPtSq > kMaxDist1Sq) continue;
-                distSq = sumSq / static_cast<double>(c.pts.size());
-            } else {
-                double dx = ToPx(c.x - p.x);
-                double dy = ToPx(c.y - p.y);
-                distSq = dx * dx + dy * dy;
-                if (distSq > kMaxDist1Sq) continue;
-            }
-            cands.push_back({ distSq, ci, pi });
+    for (int pi = 0; pi < nPrev; ++pi) {
+        const CapturedItem& p = prev.items[pi];
+        if (p.type != 0 && p.type != 2 && p.type != 4 && p.type != 6 && p.type != 7) continue;
+        if ((p.type == 6 || p.type == 7) && p.ptsCount == 0) continue;
+        const int cx = FloorDivCell(p.x);
+        const int cy = FloorDivCell(p.y);
+        const uint32_t h = HashSpatialKey(p, cx, cy) & tableMask;
+        g_gridNext[pi] = g_gridHeads[h];
+        g_gridHeads[h] = pi;
+        if (g_bucketCounts[h] < 0xFFFFu) {
+            ++g_bucketCounts[h];
         }
     }
 
-    std::sort(cands.begin(), cands.end(), [](const MatchCandidate& a, const MatchCandidate& b) {
+    // Center cell first, then the 8 surrounding cells (guaranteed to cover all pairs within 48 px).
+    static constexpr int kCellOffsets[9][2] = {
+        {  0,  0 }, { -1,  0 }, {  1,  0 }, {  0, -1 }, {  0,  1 },
+        { -1, -1 }, {  1, -1 }, { -1,  1 }, {  1,  1 }
+    };
+
+    // Pass 1: Exact top-K candidate collection for normal-density buckets; defer crowded
+    // particle bursts (e.g. 255-cluster explosions) to Pass 3 to prevent O(K^2) blowups.
+    for (int ci = 0; ci < nCurr; ++ci) {
+        const CapturedItem& c = curr.items[ci];
+        if (c.type != 0 && c.type != 2 && c.type != 4 && c.type != 6 && c.type != 7) continue;
+        if ((c.type == 6 || c.type == 7) && c.ptsCount == 0) continue;
+
+        const int cx = FloorDivCell(c.x);
+        const int cy = FloorDivCell(c.y);
+
+        bool crowded = false;
+        uint32_t cellHashes[9];
+        for (int n = 0; n < 9; ++n) {
+            const uint32_t h = HashSpatialKey(c, cx + kCellOffsets[n][0], cy + kCellOffsets[n][1]) & tableMask;
+            cellHashes[n] = h;
+            if (g_bucketCounts[h] > kCrowdedBucketThreshold) {
+                crowded = true;
+            }
+        }
+        if (crowded) {
+            g_crowdedCurr.push_back(ci);
+            continue;
+        }
+
+        MatchCandidate top[kMaxTopCandsPerItem];
+        int topCount = 0;
+        uint32_t worstTopDist = UINT32_MAX;
+        int worstTopIdx = 0;
+
+        for (int n = 0; n < 9; ++n) {
+            for (int pi = g_gridHeads[cellHashes[n]]; pi != -1; pi = g_gridNext[pi]) {
+                const CapturedItem& p = prev.items[pi];
+                if (!ItemsCompatible(c, p)) continue;
+                uint32_t distSq = 0;
+                if (!ComputeMatchDistSq(prev, curr, c, p, distSq)) continue;
+
+                if (topCount < kMaxTopCandsPerItem) {
+                    top[topCount++] = { distSq, ci, pi };
+                    if (topCount == kMaxTopCandsPerItem) {
+                        worstTopDist = top[0].distSq;
+                        worstTopIdx = 0;
+                        for (int k = 1; k < kMaxTopCandsPerItem; ++k) {
+                            if (top[k].distSq > worstTopDist) {
+                                worstTopDist = top[k].distSq;
+                                worstTopIdx = k;
+                            }
+                        }
+                    }
+                } else if (distSq < worstTopDist) {
+                    top[worstTopIdx] = { distSq, ci, pi };
+                    worstTopDist = top[0].distSq;
+                    worstTopIdx = 0;
+                    for (int k = 1; k < kMaxTopCandsPerItem; ++k) {
+                        if (top[k].distSq > worstTopDist) {
+                            worstTopDist = top[k].distSq;
+                            worstTopIdx = k;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (int k = 0; k < topCount; ++k) {
+            g_cands.push_back(top[k]);
+        }
+    }
+
+    // Pass 2: Global nearest-first greedy assignment for normal-density items.
+    std::sort(g_cands.begin(), g_cands.end(), [](const MatchCandidate& a, const MatchCandidate& b) {
         return a.distSq < b.distSq;
     });
-    assignBest(cands);
+    for (const MatchCandidate& mc : g_cands) {
+        if (g_usedCurr[mc.currIdx] || g_usedPrev[mc.prevIdx]) continue;
+        g_usedCurr[mc.currIdx] = 1;
+        g_usedPrev[mc.prevIdx] = 1;
+        AssignMatch(prev, curr, mc.currIdx, mc.prevIdx);
+    }
+
+    // Pass 3: Bounded O(N) greedy assignment with O(1) lazy bucket unlinking for crowded cells.
+    for (int ci : g_crowdedCurr) {
+        if (g_usedCurr[ci]) continue;
+        const CapturedItem& c = curr.items[ci];
+        const int cx = FloorDivCell(c.x);
+        const int cy = FloorDivCell(c.y);
+
+        int bestPi = -1;
+        int* bestPrevLink = nullptr;
+        uint32_t bestDistSq = UINT32_MAX;
+
+        for (int n = 0; n < 9; ++n) {
+            const uint32_t h = HashSpatialKey(c, cx + kCellOffsets[n][0], cy + kCellOffsets[n][1]) & tableMask;
+            const int maxProbes = (n == 0) ? kMaxCrowdedCenterProbes : kMaxCrowdedNeighborProbes;
+            int probes = 0;
+            int* link = &g_gridHeads[h];
+            while (*link != -1 && probes < maxProbes) {
+                const int pi = *link;
+                if (g_usedPrev[pi]) {
+                    *link = g_gridNext[pi];
+                    continue;
+                }
+                ++probes;
+                const CapturedItem& p = prev.items[pi];
+                uint32_t distSq = 0;
+                if (ItemsCompatible(c, p) && ComputeMatchDistSq(prev, curr, c, p, distSq)) {
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
+                        bestPi = pi;
+                        bestPrevLink = link;
+                        if (distSq == 0) break;
+                    }
+                }
+                link = &g_gridNext[pi];
+            }
+            if (bestDistSq <= 16u * 16u) {
+                // Within 1 pixel: no need to probe neighboring cells.
+                break;
+            }
+        }
+
+        if (bestPi >= 0) {
+            g_usedCurr[ci] = 1;
+            g_usedPrev[bestPi] = 1;
+            if (bestPrevLink && *bestPrevLink == bestPi) {
+                *bestPrevLink = g_gridNext[bestPi];
+            }
+            AssignMatch(prev, curr, ci, bestPi);
+        }
+    }
 }
 
 inline void PatchTemp(int32_t* ptr, int32_t newVal) {
@@ -282,8 +489,17 @@ void ResetMotionInterpolator() {
     g_lastTickMs = 0;
     g_lastTickQpc = 0.0;
     g_prev.items.clear();
+    g_prev.linePts.clear();
     g_curr.items.clear();
+    g_curr.linePts.clear();
     g_restoreBuf.clear();
+    g_usedPrev.clear();
+    g_usedCurr.clear();
+    g_cands.clear();
+    g_gridHeads.clear();
+    g_bucketCounts.clear();
+    g_gridNext.clear();
+    g_crowdedCurr.clear();
     GetRenderer().SetWorldSubpixelOffset(0.0f, 0.0f);
 }
 
@@ -335,7 +551,7 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
             g_prev = g_curr;
         } else {
             g_tickPeriodSec = std::clamp(static_cast<double>(dtMs) / 1000.0, 0.020, 0.040);
-            g_prev = std::move(g_curr);
+            std::swap(g_prev, g_curr);
             CaptureSnapshot(camera, worldCalls, worldCount, g_curr);
             MatchSnapshots(g_prev, g_curr);
 
@@ -350,12 +566,13 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
 
     const double elapsedSec = (nowQpc - g_lastTickQpc) / freq;
     const double alpha = std::clamp(elapsedSec / g_tickPeriodSec, 0.0, 1.0);
+    const int32_t alphaFp = static_cast<int32_t>(std::lround(alpha * 65536.0));
 
     // Compute interpolated camera on a stack-local copy (never modifies Worms 2's camera struct)
     int32_t interpCam[4];
-    int32_t camX = LerpFp(g_prev.cam.x, g_curr.cam.x, alpha);
-    int32_t camY = LerpFp(g_prev.cam.y, g_curr.cam.y, alpha);
-    int32_t camZ = LerpFp(g_prev.cam.z, g_curr.cam.z, alpha);
+    int32_t camX = LerpFp(g_prev.cam.x, g_curr.cam.x, alphaFp);
+    int32_t camY = LerpFp(g_prev.cam.y, g_curr.cam.y, alphaFp);
+    int32_t camZ = LerpFp(g_prev.cam.z, g_curr.cam.z, alphaFp);
     interpCam[0] = camX;
     interpCam[1] = camY;
     interpCam[2] = camZ;
@@ -399,10 +616,10 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                 int32_t x2 = W2::Field<int32_t>(cmd, 0x14);
                 int32_t y2 = W2::Field<int32_t>(cmd, 0x18);
                 if (ci && ci->hasPrev && ci->x == x1 && ci->y == y1) {
-                    x1 = LerpFp(ci->prevX, ci->x, alpha);
-                    y1 = LerpFp(ci->prevY, ci->y, alpha);
-                    x2 = LerpFp(ci->prevX2, ci->x2, alpha);
-                    y2 = LerpFp(ci->prevY2, ci->y2, alpha);
+                    x1 = LerpFp(ci->prevX, ci->x, alphaFp);
+                    y1 = LerpFp(ci->prevY, ci->y, alphaFp);
+                    x2 = LerpFp(ci->prevX2, ci->x2, alphaFp);
+                    y2 = LerpFp(ci->prevY2, ci->y2, alphaFp);
                 }
                 PatchTemp(&W2::Field<int32_t>(cmd, 0x0C), x1 - subShiftX);
                 PatchTemp(&W2::Field<int32_t>(cmd, 0x10), y1 - subShiftY);
@@ -416,8 +633,8 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                 int32_t x = W2::Field<int32_t>(cmd, 0x0C);
                 int32_t y = W2::Field<int32_t>(cmd, 0x10);
                 if (ci && ci->hasPrev && ci->x == x && ci->y == y) {
-                    x = LerpFp(ci->prevX, ci->x, alpha);
-                    y = LerpFp(ci->prevY, ci->y, alpha);
+                    x = LerpFp(ci->prevX, ci->x, alphaFp);
+                    y = LerpFp(ci->prevY, ci->y, alphaFp);
                 }
                 PatchTemp(&W2::Field<int32_t>(cmd, 0x0C), x - subShiftX);
                 PatchTemp(&W2::Field<int32_t>(cmd, 0x10), y - subShiftY);
@@ -430,16 +647,20 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                 size_t baseOff = (type == 6) ? 0x10 : 0x14;
                 if (count > 0 && count <= 256) {
                     auto* raw = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(cmd) + baseOff);
-                    bool canInterpPts = ci && ci->hasPrev &&
-                                        ci->pts.size() == static_cast<size_t>(count) &&
-                                        ci->prevPts.size() == static_cast<size_t>(count) &&
-                                        raw[0] == ci->pts[0].x && raw[1] == ci->pts[0].y;
+                    const bool canInterpPts = ci && ci->hasPrev &&
+                                              ci->ptsCount == static_cast<uint16_t>(count) &&
+                                              ci->ptsOffset + count <= g_curr.linePts.size() &&
+                                              ci->prevPtsOffset + count <= g_prev.linePts.size() &&
+                                              raw[0] == g_curr.linePts[ci->ptsOffset].x &&
+                                              raw[1] == g_curr.linePts[ci->ptsOffset].y;
+                    const LinePt* cPts = canInterpPts ? (g_curr.linePts.data() + ci->ptsOffset) : nullptr;
+                    const LinePt* pPts = canInterpPts ? (g_prev.linePts.data() + ci->prevPtsOffset) : nullptr;
                     for (int k = 0; k < count; ++k) {
                         int32_t px = raw[k * 3 + 0];
                         int32_t py = raw[k * 3 + 1];
                         if (canInterpPts) {
-                            px = LerpFp(ci->prevPts[k].x, ci->pts[k].x, alpha);
-                            py = LerpFp(ci->prevPts[k].y, ci->pts[k].y, alpha);
+                            px = LerpFp(pPts[k].x, cPts[k].x, alphaFp);
+                            py = LerpFp(pPts[k].y, cPts[k].y, alphaFp);
                         }
                         PatchTemp(&raw[k * 3 + 0], px - subShiftX);
                         PatchTemp(&raw[k * 3 + 1], py - subShiftY);

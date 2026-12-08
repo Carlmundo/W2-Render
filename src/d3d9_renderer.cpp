@@ -28,6 +28,17 @@ inline uint32_t RgbaToBgra(uint32_t rgba) {
            ((rgba & 0x00FF0000u) >> 16);
 }
 
+constexpr int kDebrisSpriteId = 6;
+constexpr float kLargeDebrisFadePx = 96.0f;
+
+bool IsLargeDebrisSprite(const TrueColorSprite& spr) {
+    if (spr.baseWidth > 64 || spr.baseHeight > 64) return true;
+    for (const SpriteFrame& fr : spr.frames) {
+        if (fr.width > 28 || fr.height > 28) return true;
+    }
+    return false;
+}
+
 struct PosUvVert {
     float x, y;
     float u, v;
@@ -92,6 +103,7 @@ bool D3D9Renderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
     deviceLost_ = false;
     inScene_ = false;
     needsFrameClear_ = true;
+    quadBatchVerts_.reserve(1024 * 6);
 
     std::memset(basePalette_, 0, sizeof(basePalette_));
     std::memset(paletteGroup_, 1, sizeof(paletteGroup_));
@@ -132,10 +144,17 @@ bool D3D9Renderer::Initialize(HWND hwnd, int renderWidth, int renderHeight) {
 void D3D9Renderer::Shutdown() {
     if (!initialized_) return;
 
+    quadBatchVerts_.clear();
+    quadBatchOpen_ = false;
     if (inScene_ && device_) {
+        if (cachedTex_) {
+            device_->SetTexture(0, nullptr);
+            cachedTex_ = nullptr;
+        }
         device_->EndScene();
         inScene_ = false;
     }
+    InvalidateStateCache();
 
     for (int i = 0; i < 1024; ++i) {
         if (sprites_[i]) {
@@ -169,6 +188,9 @@ void D3D9Renderer::Shutdown() {
     cachedGradBmp_ = nullptr;
     gradTopColorIdx_ = -1;
     gradTopTrueColor_ = 0;
+    largeDebris_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     initialized_ = false;
     ResetFramePresentation();
     Log("Direct3D 9 renderer shut down cleanly.");
@@ -436,6 +458,9 @@ void D3D9Renderer::ApplyWindowStyle(DisplayMode mode) {
 }
 
 void D3D9Renderer::ReleaseDefaultPoolResources() {
+    quadBatchVerts_.clear();
+    quadBatchOpen_ = false;
+    InvalidateStateCache();
     if (device_) {
         device_->SetTexture(0, nullptr);
         if (backbufferSurf_) {
@@ -452,7 +477,7 @@ void D3D9Renderer::ReleaseDefaultPoolResources() {
 
     for (int i = 1; i < 4; ++i) {
         SafeRelease(lands_[i].tex);
-        if (lands_[i].img) lands_[i].dirtyAll = true;
+        if (lands_[i].img) lands_[i].dirty.MarkAll();
     }
     for (int i = 0; i < 1024; ++i) {
         if (sprites_[i]) {
@@ -503,6 +528,8 @@ bool D3D9Renderer::ResetDevice() {
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     needsFrameClear_ = true;
     return true;
 }
@@ -575,6 +602,11 @@ void D3D9Renderer::EnsureWaterExtensionDrawn() {
     if (wph > worldTopClipPhys_ && renderW_ > 0) {
         constexpr int kFadeTexH = 64;
         if (!waterFadeTex_ || waterFadeCachedColor_ != waterRgb) {
+            FlushQuadBatch();
+            if (cachedTex_ == waterFadeTex_) {
+                device_->SetTexture(0, nullptr);
+                cachedTex_ = nullptr;
+            }
             SafeRelease(waterFadeTex_);
             uint32_t pixels[kFadeTexH];
             for (int i = 0; i < kFadeTexH; ++i) {
@@ -623,6 +655,9 @@ void D3D9Renderer::EnsureWaterExtensionDrawn() {
 }
 
 void D3D9Renderer::SetUIMode(bool enabled, float uiScaleX, float uiScaleY) {
+    if (enabled != uiMode_) {
+        FlushQuadBatch();
+    }
     if (enabled && !IsFrameSuspended()) {
         if (worldRtActive_) {
             FlushWorldRt();
@@ -719,10 +754,16 @@ void D3D9Renderer::BeginWorldRt() {
     if (worldRtActive_ || worldRtFlushed_ || !ShouldUseWorldRt()) return;
     if (!EnsureWorldRt() || !backbufferSurf_) return;
 
+    FlushQuadBatch();
+    if (cachedTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
     if (FAILED(device_->SetRenderTarget(0, worldRtSurf_))) return;
-    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    InvalidateStateCache();
+    SetCachedScissor(false, nullptr);
     D3DVIEWPORT9 vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
-    device_->SetViewport(&vp);
+    SetCachedViewport(vp);
     device_->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 0, 0, 0), 1.0f, 0);
     worldRtActive_ = true;
 }
@@ -730,11 +771,17 @@ void D3D9Renderer::BeginWorldRt() {
 void D3D9Renderer::FlushWorldRt() {
     if (IsFrameSuspended()) return;
     if (!worldRtActive_) return;
+    FlushQuadBatch();
     worldRtActive_ = false;
     worldRtFlushed_ = true;
 
     if (!device_ || !backbufferSurf_) return;
+    if (cachedTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
     device_->SetRenderTarget(0, backbufferSurf_);
+    InvalidateStateCache();
     if (!worldRtTex_ || presentW_ <= 0 || presentH_ <= 0) return;
     int wph = GetWorldPresentHeight();
     if (worldTopClipPhys_ >= wph) return;
@@ -742,14 +789,14 @@ void D3D9Renderer::FlushWorldRt() {
     if (worldTopClipPhys_ > 0 || wph < presentH_) {
         ApplyPhysicalScissor(0, worldTopClipPhys_, presentW_, wph);
     } else {
-        device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        SetCachedScissor(false, nullptr);
     }
     D3DVIEWPORT9 vp = {
         static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
         static_cast<DWORD>(presentW_), static_cast<DWORD>(presentH_),
         0.0f, 1.0f
     };
-    device_->SetViewport(&vp);
+    SetCachedViewport(vp);
 
     float pw = static_cast<float>(presentW_);
     float ph = static_cast<float>(presentH_);
@@ -790,21 +837,30 @@ void D3D9Renderer::FlushWorldRt() {
     device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, verts, sizeof(PosUvVert));
     device_->SetTexture(0, nullptr);
     device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    InvalidateStateCache();
 }
 
 void D3D9Renderer::ClearBackbuffer() {
     if (IsFrameSuspended()) return;
     if (!device_ || !backbufferSurf_ || clientW_ <= 0 || clientH_ <= 0) return;
+    FlushQuadBatch();
+    if (cachedTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
     device_->SetRenderTarget(0, backbufferSurf_);
+    InvalidateStateCache();
     worldRtActive_ = false;
     worldRtFlushed_ = false;
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     needsFrameClear_ = false;
-    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    SetCachedScissor(false, nullptr);
     D3DVIEWPORT9 vp = { 0, 0, static_cast<DWORD>(clientW_), static_cast<DWORD>(clientH_), 0.0f, 1.0f };
-    device_->SetViewport(&vp);
+    SetCachedViewport(vp);
     device_->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 0, 0, 0), 1.0f, 0);
 }
 
@@ -828,6 +884,7 @@ bool D3D9Renderer::EnsureFrameStarted() {
     if (!inScene_) {
         if (FAILED(device_->BeginScene())) return false;
         inScene_ = true;
+        InvalidateStateCache();
     }
     return true;
 }
@@ -838,14 +895,67 @@ void D3D9Renderer::SetFocus(int x, int y) {
 }
 
 void D3D9Renderer::SetClipRect(int x0, int y0, int x1, int y1) {
-    clipX0_ = std::clamp(x0, 0, renderW_);
-    clipY0_ = std::clamp(y0, 0, renderH_);
-    clipX1_ = std::clamp(x1, 0, renderW_);
-    clipY1_ = std::clamp(y1, 0, renderH_);
+    int nx0 = std::clamp(x0, 0, renderW_);
+    int ny0 = std::clamp(y0, 0, renderH_);
+    int nx1 = std::clamp(x1, 0, renderW_);
+    int ny1 = std::clamp(y1, 0, renderH_);
+    if (nx0 != clipX0_ || ny0 != clipY0_ || nx1 != clipX1_ || ny1 != clipY1_) {
+        FlushQuadBatch();
+        clipX0_ = nx0;
+        clipY0_ = ny0;
+        clipX1_ = nx1;
+        clipY1_ = ny1;
+    }
+}
+
+void D3D9Renderer::InvalidateStateCache() {
+    vpCacheValid_ = false;
+    scissorCacheValid_ = false;
+    cachedTex_ = nullptr;
+    cachedFilt_ = D3DTEXF_NONE;
+    cachedAddrU_ = static_cast<D3DTEXTUREADDRESS>(0);
+    cachedSamplerInit_ = false;
+    cachedVS_ = nullptr;
+    cachedPS_ = nullptr;
+    cachedDeclSet_ = false;
+    cachedBlendValid_ = false;
+    cachedVsConstValid_ = false;
+    cachedPsParamsValid_ = false;
+    cachedPsTexSzValid_ = false;
+    cachedPsClampValid_ = false;
+}
+
+void D3D9Renderer::SetCachedViewport(const D3DVIEWPORT9& vp) {
+    if (!device_) return;
+    if (!vpCacheValid_ ||
+        cachedVp_.X != vp.X || cachedVp_.Y != vp.Y ||
+        cachedVp_.Width != vp.Width || cachedVp_.Height != vp.Height) {
+        device_->SetViewport(&vp);
+        cachedVp_ = vp;
+        vpCacheValid_ = true;
+    }
+}
+
+void D3D9Renderer::SetCachedScissor(bool enabled, const RECT* rect) {
+    if (!device_) return;
+    if (!scissorCacheValid_ || cachedScissorEnabled_ != enabled) {
+        device_->SetRenderState(D3DRS_SCISSORTESTENABLE, enabled ? TRUE : FALSE);
+        cachedScissorEnabled_ = enabled;
+    }
+    if (enabled && rect) {
+        if (!scissorCacheValid_ ||
+            cachedScissorRect_.left != rect->left || cachedScissorRect_.top != rect->top ||
+            cachedScissorRect_.right != rect->right || cachedScissorRect_.bottom != rect->bottom) {
+            device_->SetScissorRect(rect);
+            cachedScissorRect_ = *rect;
+        }
+    }
+    scissorCacheValid_ = true;
 }
 
 void D3D9Renderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
     if (!device_) return;
+    FlushQuadBatch();
     px0 = std::clamp(px0, 0, presentW_);
     px1 = std::clamp(px1, 0, presentW_);
     py0 = std::clamp(py0, 0, presentH_);
@@ -857,8 +967,7 @@ void D3D9Renderer::ApplyPhysicalScissor(int px0, int py0, int px1, int py1) {
     r.right  = presentX_ + std::max(px0, px1);
     r.bottom = presentY_ + std::max(py0, py1);
 
-    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
-    device_->SetScissorRect(&r);
+    SetCachedScissor(true, &r);
 }
 
 void D3D9Renderer::ApplyScissor() {
@@ -873,8 +982,7 @@ void D3D9Renderer::ApplyScissor() {
         r.top    = std::clamp(top, 0, worldRtH_);
         r.right  = std::clamp(std::max(clipX0_, clipX1_), 0, worldRtW_);
         r.bottom = std::clamp(std::max(top, clipY1_), 0, worldRtH_);
-        device_->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
-        device_->SetScissorRect(&r);
+        SetCachedScissor(true, &r);
         return;
     }
 
@@ -893,7 +1001,18 @@ void D3D9Renderer::ApplyScissor() {
     if (uiMode_ && clipY1_ >= renderH_) {
         py1 = presentH_;
     }
-    ApplyPhysicalScissor(px0, py0, px1, py1);
+
+    px0 = std::clamp(px0, 0, presentW_);
+    px1 = std::clamp(px1, 0, presentW_);
+    py0 = std::clamp(py0, 0, presentH_);
+    py1 = std::clamp(py1, 0, presentH_);
+
+    RECT r;
+    r.left   = presentX_ + px0;
+    r.top    = presentY_ + py0;
+    r.right  = presentX_ + std::max(px0, px1);
+    r.bottom = presentY_ + std::max(py0, py1);
+    SetCachedScissor(true, &r);
 }
 
 void D3D9Renderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalette* pal) {
@@ -901,37 +1020,49 @@ void D3D9Renderer::SetBasePaletteEntries(int paletteGroup, const W2::ColourPalet
     int count = pal->usedCount;
     if (count < 0) count = 0;
     if (count > 256) count = 256;
+    bool changed = false;
     for (int i = 0; i < count; ++i) {
         int idx = pal->usedList[i];
         if (idx <= 0 || idx >= 256) continue;
         uint8_t r = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][0], 0, 255));
         uint8_t g = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][1], 0, 255));
         uint8_t b = static_cast<uint8_t>(std::clamp<int>(pal->rgb[idx][2], 0, 255));
-        basePalette_[idx] = D3DCOLOR_ARGB(0xFF, r, g, b);
+        uint32_t col = D3DCOLOR_ARGB(0xFF, r, g, b);
+        if (basePalette_[idx] != col) {
+            basePalette_[idx] = col;
+            changed = true;
+        }
         if (paletteGroup >= 1 && paletteGroup <= 3) {
             paletteGroup_[idx] = static_cast<uint8_t>(paletteGroup);
         }
     }
     basePalette_[0] = 0x00000000u;
 
-    if (paletteGroup == 3 || paletteGroup == 0) {
+    if (changed && (paletteGroup == 3 || paletteGroup == 0)) {
         for (int i = 1; i < 4; ++i) {
-            if (lands_[i].img) lands_[i].dirtyAll = true;
+            if (lands_[i].img) lands_[i].dirty.MarkAll();
         }
     }
 }
 
 void D3D9Renderer::SetSinglePaletteEntry(int index, uint8_t r, uint8_t g, uint8_t b) {
     if (index <= 0 || index >= 256) return;
-    basePalette_[index] = D3DCOLOR_ARGB(0xFF, r, g, b);
+    uint32_t col = D3DCOLOR_ARGB(0xFF, r, g, b);
+    if (basePalette_[index] == col) return;
+    basePalette_[index] = col;
     for (int i = 1; i < 4; ++i) {
-        if (lands_[i].img) lands_[i].dirtyAll = true;
+        if (lands_[i].img) lands_[i].dirty.MarkAll();
     }
 }
 
 void D3D9Renderer::SetFadeState(float fadeBlack, float flashWhite) {
-    fadeBlack_ = std::clamp(fadeBlack, 0.0f, 1.0f);
-    flashWhite_ = std::clamp(flashWhite, 0.0f, 1.0f);
+    float nf = std::clamp(fadeBlack, 0.0f, 1.0f);
+    float nw = std::clamp(flashWhite, 0.0f, 1.0f);
+    if (nf != fadeBlack_ || nw != flashWhite_) {
+        FlushQuadBatch();
+        fadeBlack_ = nf;
+        flashWhite_ = nw;
+    }
 }
 
 void D3D9Renderer::RegisterTrueColorBitmap(W2::BitmapImage* bmp, TrueColorBitmap&& data) {
@@ -1023,6 +1154,7 @@ bool D3D9Renderer::LoadSpriteFromStream(int paletteGroup, int bankId, int sprite
     if (!LoadSpriteFromW2Stream(w2Stream, paletteGroup, bankId, *spr)) {
         return false;
     }
+    if (spriteId == kDebrisSpriteId) largeDebris_ = IsLargeDebrisSprite(*spr);
     sprites_[spriteId] = std::move(spr);
     return true;
 }
@@ -1034,6 +1166,7 @@ bool D3D9Renderer::LoadSpriteFromFile(int paletteGroup, int bankId, int spriteId
     if (!LoadSpriteFromDiskFile(filename, paletteGroup, bankId, *spr)) {
         return false;
     }
+    if (spriteId == kDebrisSpriteId) largeDebris_ = IsLargeDebrisSprite(*spr);
     sprites_[spriteId] = std::move(spr);
     return true;
 }
@@ -1046,8 +1179,14 @@ bool D3D9Renderer::GetSpriteInfo(int spriteId, uint32_t* outSpeed, int* outFlags
 
 bool D3D9Renderer::DestroySprite(int spriteId) {
     if (spriteId < 1 || spriteId >= 1024 || !sprites_[spriteId]) return false;
+    FlushQuadBatch();
+    if (device_ && cachedTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
     ReleaseSpriteTextures(*sprites_[spriteId]);
     sprites_[spriteId].reset();
+    if (spriteId == kDebrisSpriteId) largeDebris_ = false;
     return true;
 }
 
@@ -1069,7 +1208,7 @@ bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::Bitm
     slot.height = landImg->height;
     slot.texWidth = AlignTexDim(slot.width);
     slot.texHeight = AlignTexDim(slot.height);
-    slot.dirtyAll = true;
+    slot.dirty.MarkAll();
 
     const size_t pixelCount = static_cast<size_t>(slot.width) * static_cast<size_t>(slot.height);
     auto tcIt = trueColorBitmaps_.find(landImg);
@@ -1119,32 +1258,8 @@ bool D3D9Renderer::CreateLandscape(int landId, W2::BitmapImage* fgMask, W2::Bitm
     return true;
 }
 
-void D3D9Renderer::RefreshLandscapeIfDirty(int landId) {
-    if (IsFrameSuspended()) return;
-    LandSlot& slot = lands_[landId];
-    if (!slot.dirtyAll || !slot.img || !slot.img->pixels || !device_) return;
-    if (!slot.sysTex) {
-        device_->CreateTexture(static_cast<UINT>(slot.texWidth), static_cast<UINT>(slot.texHeight), 1, 0,
-                               D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &slot.sysTex, nullptr);
-    }
-    if (!slot.tex) {
-        device_->CreateTexture(static_cast<UINT>(slot.texWidth), static_cast<UINT>(slot.texHeight), 1, 0,
-                               D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &slot.tex, nullptr);
-    }
-    if (!slot.sysTex || !slot.tex) return;
-    slot.dirtyAll = false;
-    UpdateLandscape(landId, 0, 0, slot.width, slot.height);
-}
-
-void D3D9Renderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
-    if (!initialized_ || !device_ || landId < 1 || landId >= 4) return;
-    LandSlot& slot = lands_[landId];
-    if (IsFrameSuspended()) {
-        slot.dirtyAll = true;
-        return;
-    }
-    if (!slot.img || !slot.img->pixels || !slot.sysTex || !slot.tex) return;
-
+void D3D9Renderer::UploadLandscapeRect(LandSlot& slot, int x0, int y0, int x1, int y1,
+                                       IDirect3DSurface9* srcSurf, IDirect3DSurface9* dstSurf) {
     x0 = std::clamp(x0, 0, slot.width);
     y0 = std::clamp(y0, 0, slot.height);
     x1 = std::clamp(x1, 0, slot.width);
@@ -1206,25 +1321,171 @@ void D3D9Renderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
     }
     slot.sysTex->UnlockRect(0);
 
+    POINT dstPt = { x0, y0 };
+    device_->UpdateSurface(srcSurf, &lockRect, dstSurf, &dstPt);
+}
+
+void D3D9Renderer::RefreshLandscapeIfDirty(int landId) {
+    if (IsFrameSuspended()) return;
+    LandSlot& slot = lands_[landId];
+    if (!slot.dirty.IsDirty() || !slot.img || !slot.img->pixels || !device_) return;
+    if (!slot.sysTex) {
+        device_->CreateTexture(static_cast<UINT>(slot.texWidth), static_cast<UINT>(slot.texHeight), 1, 0,
+                               D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &slot.sysTex, nullptr);
+    }
+    if (!slot.tex) {
+        device_->CreateTexture(static_cast<UINT>(slot.texWidth), static_cast<UINT>(slot.texHeight), 1, 0,
+                               D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &slot.tex, nullptr);
+    }
+    if (!slot.sysTex || !slot.tex) return;
+
+    FlushQuadBatch();
+    if (cachedTex_ == slot.tex) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
+
     IDirect3DSurface9* srcSurf = nullptr;
     IDirect3DSurface9* dstSurf = nullptr;
     if (SUCCEEDED(slot.sysTex->GetSurfaceLevel(0, &srcSurf)) &&
         SUCCEEDED(slot.tex->GetSurfaceLevel(0, &dstSurf))) {
-        POINT dstPt = { x0, y0 };
-        device_->UpdateSurface(srcSurf, &lockRect, dstSurf, &dstPt);
+        if (slot.dirty.IsDirtyAll()) {
+            UploadLandscapeRect(slot, 0, 0, slot.width, slot.height, srcSurf, dstSurf);
+        } else {
+            for (const DirtyRect& dr : slot.dirty.Rects()) {
+                UploadLandscapeRect(slot, dr.x0, dr.y0, dr.x1, dr.y1, srcSurf, dstSurf);
+            }
+        }
+        slot.dirty.Clear();
     }
     SafeRelease(srcSurf);
     SafeRelease(dstSurf);
+}
+
+void D3D9Renderer::UpdateLandscape(int landId, int x0, int y0, int x1, int y1) {
+    if (landId < 1 || landId >= 4) return;
+    LandSlot& slot = lands_[landId];
+    if (!slot.img || !slot.img->pixels) return;
+    slot.dirty.Add(x0, y0, x1, y1, slot.width, slot.height);
 }
 
 bool D3D9Renderer::DestroyLandscape(int landId) {
     if (landId < 1 || landId >= 4) return false;
     LandSlot& slot = lands_[landId];
     if (!slot.img && !slot.tex && !slot.sysTex) return false;
+    FlushQuadBatch();
+    if (device_ && cachedTex_ == slot.tex) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
     SafeRelease(slot.tex);
     SafeRelease(slot.sysTex);
     slot = LandSlot{};
     return true;
+}
+
+void D3D9Renderer::FlushQuadBatch() {
+    if (!quadBatchOpen_ || quadBatchVerts_.empty() || !device_) {
+        quadBatchVerts_.clear();
+        quadBatchOpen_ = false;
+        return;
+    }
+
+    const QuadBatchKey& key = quadBatchKey_;
+    D3DVIEWPORT9 vp = {};
+    if (worldRtActive_) {
+        vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
+    } else {
+        int vpPhysH = key.physicalSpace ? presentH_ : GetWorldPresentHeight();
+        vp = {
+            static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
+            static_cast<DWORD>(presentW_), static_cast<DWORD>(vpPhysH),
+            0.0f, 1.0f
+        };
+    }
+    SetCachedViewport(vp);
+    if (!key.customScissor) {
+        ApplyScissor();
+    }
+
+    if (cachedTex_ != key.tex) {
+        device_->SetTexture(0, key.tex);
+        cachedTex_ = key.tex;
+    }
+    if (!cachedSamplerInit_ || cachedFilt_ != key.sampFilt) {
+        device_->SetSamplerState(0, D3DSAMP_MINFILTER, key.sampFilt);
+        device_->SetSamplerState(0, D3DSAMP_MAGFILTER, key.sampFilt);
+        cachedFilt_ = key.sampFilt;
+    }
+    if (!cachedSamplerInit_) {
+        device_->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        device_->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    }
+    if (!cachedSamplerInit_ || cachedAddrU_ != key.addrU) {
+        device_->SetSamplerState(0, D3DSAMP_ADDRESSU, key.addrU);
+        cachedAddrU_ = key.addrU;
+    }
+    cachedSamplerInit_ = true;
+
+    if (!cachedBlendValid_ || !cachedBlendEnabled_) {
+        device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device_->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        device_->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        cachedBlendEnabled_ = true;
+        cachedBlendValid_ = true;
+    }
+    if (!cachedDeclSet_) {
+        device_->SetVertexDeclaration(vertDecl_);
+        cachedDeclSet_ = true;
+    }
+    if (cachedVS_ != key.vs) {
+        device_->SetVertexShader(key.vs);
+        cachedVS_ = key.vs;
+    }
+    if (cachedPS_ != key.ps) {
+        device_->SetPixelShader(key.ps);
+        cachedPS_ = key.ps;
+    }
+
+    const float vsConst[4] = { 2.0f / key.vpW, -2.0f / key.vpH, -1.0f - 1.0f / key.vpW, 1.0f + 1.0f / key.vpH };
+    if (!cachedVsConstValid_ || std::memcmp(cachedVsConst_, vsConst, sizeof(vsConst)) != 0) {
+        device_->SetVertexShaderConstantF(0, vsConst, 1);
+        std::memcpy(cachedVsConst_, vsConst, sizeof(vsConst));
+        cachedVsConstValid_ = true;
+    }
+
+    const float psParams[4] = { key.alpha, key.fadeBlack, key.flash, key.opaqueNoKey ? 1.0f : 0.0f };
+    if (!cachedPsParamsValid_ || std::memcmp(cachedPsParams_, psParams, sizeof(psParams)) != 0) {
+        device_->SetPixelShaderConstantF(0, psParams, 1);
+        std::memcpy(cachedPsParams_, psParams, sizeof(psParams));
+        cachedPsParamsValid_ = true;
+    }
+
+    const float psTexSz[4] = {
+        key.texW, key.texH,
+        (key.texW > 0.0f) ? (1.0f / key.texW) : 0.0f,
+        (key.texH > 0.0f) ? (1.0f / key.texH) : 0.0f
+    };
+    if (!cachedPsTexSzValid_ || std::memcmp(cachedPsTexSz_, psTexSz, sizeof(psTexSz)) != 0) {
+        device_->SetPixelShaderConstantF(1, psTexSz, 1);
+        std::memcpy(cachedPsTexSz_, psTexSz, sizeof(psTexSz));
+        cachedPsTexSzValid_ = true;
+    }
+
+    const float psClamp[4] = { key.minU, key.minV, key.maxU, key.maxV };
+    if (!cachedPsClampValid_ || std::memcmp(cachedPsClamp_, psClamp, sizeof(psClamp)) != 0) {
+        device_->SetPixelShaderConstantF(2, psClamp, 1);
+        std::memcpy(cachedPsClamp_, psClamp, sizeof(psClamp));
+        cachedPsClampValid_ = true;
+    }
+
+    device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
+                             static_cast<UINT>(quadBatchVerts_.size() / 3),
+                             quadBatchVerts_.data(),
+                             sizeof(BatchVert));
+
+    quadBatchVerts_.clear();
+    quadBatchOpen_ = false;
 }
 
 void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, float x1, float y1,
@@ -1243,22 +1504,6 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
         BeginWorldRt();
     }
 
-    D3DVIEWPORT9 vp = {};
-    if (worldRtActive_) {
-        vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
-    } else {
-        int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
-        vp = {
-            static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
-            static_cast<DWORD>(presentW_), static_cast<DWORD>(vpPhysH),
-            0.0f, 1.0f
-        };
-    }
-    device_->SetViewport(&vp);
-    if (!customScissor) {
-        ApplyScissor();
-    }
-
     float vpW = physicalSpace ? static_cast<float>(presentW_) : static_cast<float>(renderW_);
     float vpH = physicalSpace ? static_cast<float>(presentH_) : static_cast<float>(renderH_);
     float flash = (paletteGroup == 2) ? flashWhite_ : 0.0f;
@@ -1266,15 +1511,31 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
     D3DTEXTUREFILTERTYPE sampFilt = forceLinear ? D3DTEXF_LINEAR
                                   : forcePoint  ? D3DTEXF_POINT
                                                 : GetTextureFilterD3D();
-    device_->SetTexture(0, tex);
-    device_->SetSamplerState(0, D3DSAMP_MINFILTER, sampFilt);
-    device_->SetSamplerState(0, D3DSAMP_MAGFILTER, sampFilt);
-    device_->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-    device_->SetSamplerState(0, D3DSAMP_ADDRESSU, wrapU ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP);
-    device_->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 
     if (!hasPS20_) {
         // Fixed-function fallback for pre-SM2.0 Windows XP GPUs
+        D3DVIEWPORT9 vp = {};
+        if (worldRtActive_) {
+            vp = { 0, 0, static_cast<DWORD>(worldRtW_), static_cast<DWORD>(worldRtH_), 0.0f, 1.0f };
+        } else {
+            int vpPhysH = physicalSpace ? presentH_ : GetWorldPresentHeight();
+            vp = {
+                static_cast<DWORD>(presentX_), static_cast<DWORD>(presentY_),
+                static_cast<DWORD>(presentW_), static_cast<DWORD>(vpPhysH),
+                0.0f, 1.0f
+            };
+        }
+        SetCachedViewport(vp);
+        if (!customScissor) {
+            ApplyScissor();
+        }
+        device_->SetTexture(0, tex);
+        device_->SetSamplerState(0, D3DSAMP_MINFILTER, sampFilt);
+        device_->SetSamplerState(0, D3DSAMP_MAGFILTER, sampFilt);
+        device_->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        device_->SetSamplerState(0, D3DSAMP_ADDRESSU, wrapU ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP);
+        device_->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+
         float sx = static_cast<float>(vp.Width) / vpW;
         float sy = static_cast<float>(vp.Height) / vpH;
         float px0 = static_cast<float>(vp.X) + x0 * sx - 0.5f;
@@ -1340,6 +1601,7 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
         device_->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
         device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         device_->SetTexture(0, nullptr);
+        InvalidateStateCache();
         return;
     }
 
@@ -1368,32 +1630,42 @@ void D3D9Renderer::DrawTexturedQuad(IDirect3DTexture9* tex, float x0, float y0, 
         maxV = (clampH - 0.5f) / texH;
     }
 
-    const float vsConst[4] = { 2.0f / vpW, -2.0f / vpH, -1.0f - 1.0f / vpW, 1.0f + 1.0f / vpH };
-    const float psParams[4] = { alpha, fadeBlack_, flash, opaqueNoKey ? 1.0f : 0.0f };
-    const float psTexSz[4] = { texW, texH, (texW > 0.0f) ? (1.0f / texW) : 0.0f, (texH > 0.0f) ? (1.0f / texH) : 0.0f };
-    const float psClamp[4] = { minU, minV, maxU, maxV };
+    QuadBatchKey key;
+    key.tex = tex;
+    key.vs = vs;
+    key.ps = ps;
+    key.sampFilt = sampFilt;
+    key.addrU = wrapU ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
+    key.vpW = vpW;
+    key.vpH = vpH;
+    key.alpha = alpha;
+    key.fadeBlack = fadeBlack_;
+    key.flash = flash;
+    key.texW = texW;
+    key.texH = texH;
+    key.minU = minU;
+    key.minV = minV;
+    key.maxU = maxU;
+    key.maxV = maxV;
+    key.opaqueNoKey = opaqueNoKey;
+    key.physicalSpace = physicalSpace;
+    key.customScissor = customScissor;
 
-    device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    device_->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    device_->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    device_->SetVertexDeclaration(vertDecl_);
-    device_->SetVertexShader(vs);
-    device_->SetVertexShaderConstantF(0, vsConst, 1);
-    device_->SetPixelShader(ps);
-    device_->SetPixelShaderConstantF(0, psParams, 1);
-    device_->SetPixelShaderConstantF(1, psTexSz, 1);
-    device_->SetPixelShaderConstantF(2, psClamp, 1);
+    constexpr size_t kMaxBatchVerts = 1024 * 6;
+    if (quadBatchOpen_ && (!(key == quadBatchKey_) || quadBatchVerts_.size() + 6 > kMaxBatchVerts)) {
+        FlushQuadBatch();
+    }
+    if (!quadBatchOpen_) {
+        quadBatchKey_ = key;
+        quadBatchOpen_ = true;
+    }
 
-    const PosUvVert verts[6] = {
-        { x0, y0, u0, v0 },
-        { x1, y0, u1, v0 },
-        { x1, y1, u1, v1 },
-        { x0, y0, u0, v0 },
-        { x1, y1, u1, v1 },
-        { x0, y1, u0, v1 },
-    };
-    device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, verts, sizeof(PosUvVert));
-    device_->SetTexture(0, nullptr);
+    quadBatchVerts_.push_back({ x0, y0, u0, v0 });
+    quadBatchVerts_.push_back({ x1, y0, u1, v0 });
+    quadBatchVerts_.push_back({ x1, y1, u1, v1 });
+    quadBatchVerts_.push_back({ x0, y0, u0, v0 });
+    quadBatchVerts_.push_back({ x1, y1, u1, v1 });
+    quadBatchVerts_.push_back({ x0, y1, u0, v1 });
 }
 
 void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int colorIdx,
@@ -1401,6 +1673,8 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
                                       uint32_t overrideColor) {
     if (!initialized_ || vertexCount < 3 || presentW_ <= 0 || presentH_ <= 0) return;
     if (!EnsureFrameStarted()) return;
+
+    FlushQuadBatch();
 
     if (physicalSpace) {
         if (worldRtActive_) FlushWorldRt();
@@ -1426,7 +1700,7 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
             0.0f, 1.0f
         };
     }
-    device_->SetViewport(&vp);
+    SetCachedViewport(vp);
     if (!customScissor) {
         ApplyScissor();
     }
@@ -1434,8 +1708,15 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
     float vpW = physicalSpace ? static_cast<float>(presentW_) : static_cast<float>(renderW_);
     float vpH = physicalSpace ? static_cast<float>(presentH_) : static_cast<float>(renderH_);
 
-    device_->SetTexture(0, nullptr);
-    device_->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    if (cachedTex_ != nullptr) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
+    if (!cachedBlendValid_ || cachedBlendEnabled_) {
+        device_->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        cachedBlendEnabled_ = false;
+        cachedBlendValid_ = true;
+    }
 
     if (!hasPS20_) {
         if (flash > 0.0f) {
@@ -1470,6 +1751,7 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
         device_->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
         device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(vertexCount / 3), verts.data(), sizeof(RhwVert));
         device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        InvalidateStateCache();
         return;
     }
 
@@ -1477,19 +1759,35 @@ void D3D9Renderer::DrawSolidTriangles(const float* xyVerts, int vertexCount, int
     const float psParams[4] = { 1.0f, fadeBlack_, flash, 1.0f };
     const float psSolid[4] = { r, g, b, 1.0f };
 
-    std::vector<PosUvVert> verts(static_cast<size_t>(vertexCount));
+    solidPosUvVerts_.resize(static_cast<size_t>(vertexCount));
     for (int i = 0; i < vertexCount; ++i) {
-        verts[i] = { xyVerts[2 * i + 0], xyVerts[2 * i + 1], 0.0f, 0.0f };
+        solidPosUvVerts_[i] = { xyVerts[2 * i + 0], xyVerts[2 * i + 1], 0.0f, 0.0f };
     }
 
-    device_->SetVertexDeclaration(vertDecl_);
-    device_->SetVertexShader(vsQuad20_);
-    device_->SetVertexShaderConstantF(0, vsConst, 1);
-    device_->SetPixelShader(psSolid_);
-    device_->SetPixelShaderConstantF(0, psParams, 1);
+    if (!cachedDeclSet_) {
+        device_->SetVertexDeclaration(vertDecl_);
+        cachedDeclSet_ = true;
+    }
+    if (cachedVS_ != vsQuad20_) {
+        device_->SetVertexShader(vsQuad20_);
+        cachedVS_ = vsQuad20_;
+    }
+    if (!cachedVsConstValid_ || std::memcmp(cachedVsConst_, vsConst, sizeof(vsConst)) != 0) {
+        device_->SetVertexShaderConstantF(0, vsConst, 1);
+        std::memcpy(cachedVsConst_, vsConst, sizeof(vsConst));
+        cachedVsConstValid_ = true;
+    }
+    if (cachedPS_ != psSolid_) {
+        device_->SetPixelShader(psSolid_);
+        cachedPS_ = psSolid_;
+    }
+    if (!cachedPsParamsValid_ || std::memcmp(cachedPsParams_, psParams, sizeof(psParams)) != 0) {
+        device_->SetPixelShaderConstantF(0, psParams, 1);
+        std::memcpy(cachedPsParams_, psParams, sizeof(psParams));
+        cachedPsParamsValid_ = true;
+    }
     device_->SetPixelShaderConstantF(3, psSolid, 1);
-    device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(vertexCount / 3), verts.data(), sizeof(PosUvVert));
-    device_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(vertexCount / 3), solidPosUvVerts_.data(), sizeof(BatchVert));
 }
 
 void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameFp) {
@@ -1502,34 +1800,40 @@ void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameF
     int frameIdx = spr.SelectFrameIndex(frameFp);
     if (frameIdx < 0) return;
 
-    if (!EnsureSpriteFrameUploaded(spr, frameIdx)) return;
-    const SpriteFrame& fr = spr.frames[frameIdx];
-    auto* tex = static_cast<IDirect3DTexture9*>(fr.d3dTexture);
-    if (fr.width <= 0 || fr.height <= 0 || !tex) return;
+    const SpriteFrame& frMeta = spr.frames[frameIdx];
+    if (frMeta.width <= 0 || frMeta.height <= 0) return;
 
     const bool xFlip = (spriteIdAndFlags & 0x40000) != 0;
     const bool tileH = (spriteIdAndFlags & 0x10000) != 0;
-
-    float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
-    float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
-    float u0 = xFlip ? uMax : 0.0f;
-    float u1 = xFlip ? 0.0f : uMax;
-    bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
-    float cW = padded ? static_cast<float>(fr.width) : 0.0f;
-    float cH = padded ? static_cast<float>(fr.height) : 0.0f;
     int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
         float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
         float physFocusX = static_cast<float>(focusX_) * sx;
         float physFocusY = ComputeUIFocusY();
-        float relX = static_cast<float>(xFlip ? (fr.ox + (xFp >> 16) - fr.width)
-                                              : ((xFp >> 16) - fr.ox));
-        float relY = static_cast<float>((yFp >> 16) - fr.oy);
+        float relX = static_cast<float>(xFlip ? (frMeta.ox + (xFp >> 16) - frMeta.width)
+                                              : ((xFp >> 16) - frMeta.ox));
+        float relY = static_cast<float>((yFp >> 16) - frMeta.oy);
         float qx0 = physFocusX + relX * uiScaleX_;
         float qy0 = physFocusY + relY * uiScaleY_;
-        float qw = static_cast<float>(fr.width) * uiScaleX_;
-        float qh = static_cast<float>(fr.height) * uiScaleY_;
+        float qw = static_cast<float>(frMeta.width) * uiScaleX_;
+        float qh = static_cast<float>(frMeta.height) * uiScaleY_;
+
+        if (qy0 + qh <= 0.0f || qy0 >= static_cast<float>(presentH_)) return;
+        if (!tileH && (qx0 + qw <= 0.0f || qx0 >= static_cast<float>(presentW_))) return;
+
+        if (!EnsureSpriteFrameUploaded(spr, frameIdx)) return;
+        const SpriteFrame& fr = spr.frames[frameIdx];
+        auto* tex = static_cast<IDirect3DTexture9*>(fr.d3dTexture);
+        if (!tex) return;
+
+        float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
+        float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
+        float u0 = xFlip ? uMax : 0.0f;
+        float u1 = xFlip ? 0.0f : uMax;
+        bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
+        float cW = padded ? static_cast<float>(fr.width) : 0.0f;
+        float cH = padded ? static_cast<float>(fr.height) : 0.0f;
 
         if (tileH && qw > 0.5f) {
             float cLeft = static_cast<float>(clipX0_) * sx;
@@ -1557,23 +1861,53 @@ void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameF
 
     float fx = std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
     float fy = std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
-    float drawX = xFlip ? (static_cast<float>(fr.ox + focusX_ - fr.width) + fx)
-                        : (static_cast<float>(focusX_ - fr.ox) + fx);
-    float drawY = static_cast<float>(focusY_ - fr.oy) + fy;
-    float fw = static_cast<float>(fr.width);
-    float fh = static_cast<float>(fr.height);
+    float spriteAlpha = 1.0f;
+    if (largeDebris_ && spriteId == kDebrisSpriteId && gradDrawnThisFrame_) {
+        const float dy = (static_cast<float>(focusY_) + fy) - static_cast<float>(lastGradY0_ + 8);
+        if (dy <= 0.0f) return;
+        if (dy < kLargeDebrisFadePx) {
+            const float t = dy / kLargeDebrisFadePx;
+            spriteAlpha = t * t * (3.0f - 2.0f * t);
+        }
+    }
+    float drawX = xFlip ? (static_cast<float>(frMeta.ox + focusX_ - frMeta.width) + fx)
+                        : (static_cast<float>(focusX_ - frMeta.ox) + fx);
+    float drawY = static_cast<float>(focusY_ - frMeta.oy) + fy;
+    float fw = static_cast<float>(frMeta.width);
+    float fh = static_cast<float>(frMeta.height);
+
+    // Frustum / clip-rect culling (respecting widened chat seam top when offscreen RT is active)
+    const float cullTop = static_cast<float>((worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_);
+    const float cullBot = static_cast<float>(clipY1_);
+    const float cullLeft = static_cast<float>(clipX0_);
+    const float cullRight = static_cast<float>(clipX1_);
+    if (drawY + fh <= cullTop || drawY >= cullBot) return;
+    if (!tileH && (drawX + fw <= cullLeft || drawX >= cullRight)) return;
+
+    if (!EnsureSpriteFrameUploaded(spr, frameIdx)) return;
+    const SpriteFrame& fr = spr.frames[frameIdx];
+    auto* tex = static_cast<IDirect3DTexture9*>(fr.d3dTexture);
+    if (!tex) return;
+
+    float uMax = static_cast<float>(fr.width) / static_cast<float>(fr.texWidth);
+    float vMax = static_cast<float>(fr.height) / static_cast<float>(fr.texHeight);
+    float u0 = xFlip ? uMax : 0.0f;
+    float u1 = xFlip ? 0.0f : uMax;
+    bool padded = (fr.texWidth != fr.width || fr.texHeight != fr.height);
+    float cW = padded ? static_cast<float>(fr.width) : 0.0f;
+    float cH = padded ? static_cast<float>(fr.height) : 0.0f;
 
     if (tileH) {
         float x = drawX;
-        float c0 = static_cast<float>(clipX0_);
-        float c1 = static_cast<float>(clipX1_);
+        float c0 = cullLeft;
+        float c1 = cullRight;
         while (x < c0) x += fw;
         while (x > c0) x -= fw;
         while (x < c1) {
             DrawTexturedQuad(tex,
                              x, drawY, x + fw, drawY + fh,
                              u0, 0.0f, u1, vMax,
-                             spr.paletteGroup, 1.0f, false,
+                             spr.paletteGroup, spriteAlpha, false,
                              filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
                              false, false, cW, cH);
             x += fw;
@@ -1582,7 +1916,7 @@ void D3D9Renderer::DrawSprite(int xFp, int yFp, int spriteIdAndFlags, int frameF
         DrawTexturedQuad(tex,
                          drawX, drawY, drawX + fw, drawY + fh,
                          u0, 0.0f, u1, vMax,
-                         spr.paletteGroup, 1.0f, false,
+                         spr.paletteGroup, spriteAlpha, false,
                          filterMode, static_cast<float>(fr.texWidth), static_cast<float>(fr.texHeight),
                          false, false, cW, cH);
     }
@@ -1604,6 +1938,39 @@ void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
     int cw = cSx1 - cSx0;
     int ch = cSy1 - cSy0;
     if (cw <= 0 || ch <= 0) return;
+
+    float drawX = 0.0f, drawY = 0.0f;
+    float qx0 = 0.0f, qy0 = 0.0f, qx1 = 0.0f, qy1 = 0.0f;
+    if (uiMode_) {
+        float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
+        float physFocusX = static_cast<float>(focusX_) * sx;
+        float physFocusY = ComputeUIFocusY();
+        float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
+        float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
+        qx0 = physFocusX + relX * uiScaleX_;
+        qy0 = physFocusY + relY * uiScaleY_;
+        qx1 = physFocusX + (relX + static_cast<float>(cw)) * uiScaleX_;
+        qy1 = physFocusY + (relY + static_cast<float>(ch)) * uiScaleY_;
+        if (qx1 <= 0.0f || qx0 >= static_cast<float>(presentW_) ||
+            qy1 <= 0.0f || qy0 >= static_cast<float>(presentH_)) {
+            return;
+        }
+    } else {
+        drawX = static_cast<float>((sx0 - sx1) / 2 + focusX_ + (cSx0 - sx0)) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
+        drawY = static_cast<float>((sy0 - sy1) / 2 + focusY_ + (cSy0 - sy0)) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
+        const float cullTop = static_cast<float>((worldTopClipLogical_ > 0 && clipY0_ == worldTopClipLogical_) ? 0 : clipY0_);
+        if (drawX + static_cast<float>(cw) <= static_cast<float>(clipX0_) || drawX >= static_cast<float>(clipX1_) ||
+            drawY + static_cast<float>(ch) <= cullTop || drawY >= static_cast<float>(clipY1_)) {
+            return;
+        }
+    }
+
+    // Flush any queued quads referencing dynBmpTex_ before overwriting its contents.
+    FlushQuadBatch();
+    if (cachedTex_ == dynBmpTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
 
     bool opaque = (flags & 0x400000) != 0;
     bool translucent = (flags & 0x800000) != 0;
@@ -1662,16 +2029,6 @@ void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
     int filterMode = (GetConfig().textureFilter == TextureFilter::Bicubic) ? 1 : 0;
 
     if (uiMode_) {
-        float sx = static_cast<float>(presentW_) / static_cast<float>(renderW_);
-        float physFocusX = static_cast<float>(focusX_) * sx;
-        float physFocusY = ComputeUIFocusY();
-        float relX = static_cast<float>((sx0 - sx1) / 2 + (xFp >> 16) + (cSx0 - sx0));
-        float relY = static_cast<float>((sy0 - sy1) / 2 + (yFp >> 16) + (cSy0 - sy0));
-        float qx0 = physFocusX + relX * uiScaleX_;
-        float qy0 = physFocusY + relY * uiScaleY_;
-        float qx1 = physFocusX + (relX + static_cast<float>(cw)) * uiScaleX_;
-        float qy1 = physFocusY + (relY + static_cast<float>(ch)) * uiScaleY_;
-
         DrawTexturedQuad(dynBmpTex_, qx0, qy0, qx1, qy1,
                          0.0f, 0.0f, u1, v1,
                          1, alpha, opaque,
@@ -1679,9 +2036,6 @@ void D3D9Renderer::DrawBitmap(int xFp, int yFp, W2::BitmapImage* img,
                          true, false, static_cast<float>(cw), static_cast<float>(ch));
         return;
     }
-
-    float drawX = static_cast<float>((sx0 - sx1) / 2 + focusX_ + (cSx0 - sx0)) + std::floor(static_cast<float>(xFp) / 65536.0f + 0.5f);
-    float drawY = static_cast<float>((sy0 - sy1) / 2 + focusY_ + (cSy0 - sy0)) + std::floor(static_cast<float>(yFp) / 65536.0f + 0.5f);
 
     DrawTexturedQuad(dynBmpTex_,
                      drawX, drawY,
@@ -1696,7 +2050,12 @@ void D3D9Renderer::DrawChatBitmap(W2::BitmapImage* img, int chatTextWidth, int c
     if (IsFrameSuspended()) return;
     if (!initialized_ || !device_ || !img || !img->pixels || img->bitDepth != 8) return;
     if (!EnsureFrameStarted()) return;
+    FlushQuadBatch();
     if (worldRtActive_) FlushWorldRt();
+    if (cachedTex_ == dynBmpTex_) {
+        device_->SetTexture(0, nullptr);
+        cachedTex_ = nullptr;
+    }
 
     int bw = img->width;
     int bh = img->height;
@@ -1866,6 +2225,11 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
     const bool smooth = GetConfig().smoothSkyGradient;
 
     if (cachedGradBmp_ != gradImg || !gradTex_) {
+        FlushQuadBatch();
+        if (cachedTex_ == gradTex_) {
+            device_->SetTexture(0, nullptr);
+            cachedTex_ = nullptr;
+        }
         cachedGradBmp_ = gradImg;
         SafeRelease(gradTex_);
         auto it = trueColorBitmaps_.find(gradImg);
@@ -1936,6 +2300,20 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
     float u1 = smooth ? 1.0f : (static_cast<float>(renderW_) / static_cast<float>(gradTexW_));
     float v1 = static_cast<float>(gh) / static_cast<float>(gradTexH_);
 
+    bool drewUpperSky = false;
+    if (largeDebris_ && gradTopColorIdx_ >= 0) {
+        if (y0 > 0.0f) {
+            const float rw = static_cast<float>(renderW_);
+            const float topY1 = y0 + 1.0f;
+            const float skyVerts[12] = {
+                0.0f, 0.0f,   rw, 0.0f,   rw, topY1,
+                0.0f, 0.0f,   rw, topY1,  0.0f, topY1
+            };
+            DrawSolidTriangles(skyVerts, 6, gradTopColorIdx_, false, false, gradTopTrueColor_);
+        }
+        drewUpperSky = true;
+    }
+
     DrawTexturedQuad(gradTex_,
                      0.0f, y0, static_cast<float>(renderW_), y1,
                      0.0f, 0.0f, u1, v1,
@@ -1943,6 +2321,9 @@ void D3D9Renderer::DrawGradient(int y, W2::BitmapImage* gradImg) {
                      0, static_cast<float>(gradTexW_), static_cast<float>(gradTexH_),
                      false, false, 0.0f, 0.0f,
                      !smooth, smooth, !smooth);
+
+    gradDrawnThisFrame_ = true;
+    skyUpperDrawnThisFrame_ = drewUpperSky;
 }
 
 void D3D9Renderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
@@ -1959,12 +2340,17 @@ void D3D9Renderer::DrawFillRect(int x1, int y1, int x2, int y2, int colorIdx) {
     float fx1 = static_cast<float>(rx1);
     float fy1 = static_cast<float>(ry1);
     uint32_t overrideColor = 0;
-    if (!uiMode_ && gradTopTrueColor_ != 0 && colorIdx == gradTopColorIdx_ &&
+    if (!uiMode_ && colorIdx == gradTopColorIdx_ &&
         rx0 <= clipX0_ && rx1 >= clipX1_ && ry0 <= clipY0_) {
-        overrideColor = gradTopTrueColor_;
-        if (ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
-            fy1 = std::min(fy1, static_cast<float>(lastGradY0_) + 1.0f);
-            if (fy1 <= fy0) return;
+        if (skyUpperDrawnThisFrame_ && ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
+            return;
+        }
+        if (gradTopTrueColor_ != 0) {
+            overrideColor = gradTopTrueColor_;
+            if (ry1 >= lastGradY0_ && ry1 <= lastGradY0_ + 32) {
+                fy1 = std::min(fy1, static_cast<float>(lastGradY0_) + 1.0f);
+                if (fy1 <= fy0) return;
+            }
         }
     }
     const float verts[12] = {
@@ -2043,14 +2429,24 @@ void D3D9Renderer::DrawPolygon(const int* ptsFp, int count, int colorIdx) {
 bool D3D9Renderer::Flip() {
     const bool suspended = IsFrameSuspended();
     if (initialized_ && device_ && !suspended) {
+        FlushQuadBatch();
         FlushWorldRt();
         EnsureWaterExtensionDrawn();
+        FlushQuadBatch();
+    } else {
+        quadBatchVerts_.clear();
+        quadBatchOpen_ = false;
     }
 
     if (inScene_ && device_) {
+        if (cachedTex_) {
+            device_->SetTexture(0, nullptr);
+            cachedTex_ = nullptr;
+        }
         device_->EndScene();
         inScene_ = false;
     }
+    InvalidateStateCache();
 
     // A driver may throttle presentation in the background below the game's
     // simulation rate. Keep pumping the game without waiting for presentation.
@@ -2066,6 +2462,8 @@ bool D3D9Renderer::Flip() {
     worldTopClipLogical_ = 0;
     worldTopClipPhys_ = 0;
     waterExtensionDrawn_ = false;
+    gradDrawnThisFrame_ = false;
+    skyUpperDrawnThisFrame_ = false;
     needsFrameClear_ = true;
     ResetFramePresentation();
     return suspended;

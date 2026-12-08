@@ -120,7 +120,11 @@ private:
                             uint32_t overrideColor = 0);
     void DrawThickLineSegment(float x1, float y1, float x2, float y2, float halfWidth, int colorIdx);
 
+    struct LandSlot;
+    void UploadLandscapeRect(LandSlot& slot, int x0, int y0, int x1, int y1);
     void RefreshLandscapeIfDirty(int landId);
+    void FlushQuadBatch();
+    void EnsureGLContextCurrent() const;
     GLenum GetTextureFilterGL() const;
     int AlignTexDim(int dim) const;
     bool ShouldUseWorldFbo() const;
@@ -186,6 +190,7 @@ private:
 
     GLuint quadVao_ = 0;
     GLuint quadVbo_ = 0;
+    size_t quadVboCapacityVerts_ = 0;
     GLuint solidVao_ = 0;
     GLuint solidVbo_ = 0;
     size_t solidVboCapacity_ = 0;
@@ -220,6 +225,9 @@ private:
     int gradTopColorIdx_ = -1;
     uint32_t gradTopTrueColor_ = 0;
     int lastGradY0_ = 0;
+    bool largeDebris_ = false;
+    bool gradDrawnThisFrame_ = false;
+    bool skyUpperDrawnThisFrame_ = false;
 
     // Smooth underwater depth-fade texture (1x64 alpha ramp into water fill color)
     GLuint waterFadeTex_ = 0;
@@ -243,13 +251,42 @@ private:
         int texWidth = 0;
         int texHeight = 0;
         GLuint tex = 0;
-        bool dirtyAll = false;
+        DirtyRectQueue dirty;
         std::vector<uint32_t> trueColorPixels; // RGBA, width * height (empty if standard 8-bit)
         std::vector<uint8_t> origIndices;      // width * height snapshot of landImg->pixels at creation
         std::vector<uint8_t> origMaskBits;     // fgMask->strideBytes * height snapshot at creation
         int maskStrideBytes = 0;
     };
     LandSlot lands_[4];
+
+    // Batched textured-quad buffer (GL 2.0 / 3.3 path)
+    struct GLQuadBatchKey {
+        GLuint tex = 0;
+        float vpW = 0.0f;
+        float vpH = 0.0f;
+        float alpha = 1.0f;
+        float fadeBlack = 0.0f;
+        float flash = 0.0f;
+        int effectiveFilter = 0;
+        float texW = 0.0f;
+        float texH = 0.0f;
+        float maxX = -1.0f;
+        float maxY = -1.0f;
+        bool opaqueNoKey = false;
+        bool physicalSpace = false;
+        bool customScissor = false;
+
+        bool operator==(const GLQuadBatchKey& o) const {
+            return tex == o.tex && vpW == o.vpW && vpH == o.vpH &&
+                   alpha == o.alpha && fadeBlack == o.fadeBlack && flash == o.flash &&
+                   effectiveFilter == o.effectiveFilter && texW == o.texW && texH == o.texH &&
+                   maxX == o.maxX && maxY == o.maxY && opaqueNoKey == o.opaqueNoKey &&
+                   physicalSpace == o.physicalSpace && customScissor == o.customScissor;
+        }
+    };
+    std::vector<float> quadBatchVerts_;
+    GLQuadBatchKey quadBatchKey_;
+    bool quadBatchOpen_ = false;
 
     // Captured true-color bitmaps from load_bitmap
     std::unordered_map<W2::BitmapImage*, TrueColorBitmap> trueColorBitmaps_;

@@ -1,0 +1,306 @@
+// Standalone regression & performance test for 255-cluster explosion paths.
+// From a Visual Studio x86 developer prompt:
+// cl /nologo /O2 /std:c++17 /EHsc /MT /W3 /arch:IA32 /Fe:build/cluster_perf_test.exe /Fo:build/cluster_perf_test.obj tests/cluster_perf_test.cpp
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "../src/renderer.h"
+#include "../src/config.h"
+#include "../src/w2_abi.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+void Require(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", message);
+        std::exit(1);
+    }
+}
+
+struct FakeGame {
+    uint8_t pad[0x48];
+    uint32_t tickMs;
+};
+
+FakeGame g_fakeGame = {};
+void* g_fakeGamePtr = &g_fakeGame;
+LARGE_INTEGER g_testQpc = {};
+
+BOOL WINAPI TestQpf(LARGE_INTEGER* out) {
+    out->QuadPart = 1000000;
+    return TRUE;
+}
+BOOL WINAPI TestQpc(LARGE_INTEGER* out) {
+    *out = g_testQpc;
+    return TRUE;
+}
+
+class StubRenderer final : public W2Render::IRenderer {
+public:
+    bool Initialize(HWND, int, int) override { return true; }
+    void Shutdown() override {}
+    bool IsInitialized() const override { return true; }
+    const char* GetActiveBackendName() const override { return "Stub"; }
+    void SetBaseAspectResolution(int, int) override {}
+    void SetLogicalResolution(int, int) override {}
+    void SetWaterClamped(bool) override {}
+    void SetWaterFillColor(int) override {}
+    int GetWorldPresentHeight() const override { return 480; }
+    void OnWindowResized(int, int) override {}
+    void ToggleWindowedBorderless() override {}
+    W2Render::DisplayMode GetActiveDisplayMode() const override { return W2Render::DisplayMode::Windowed; }
+    HWND GetHwnd() const override { return nullptr; }
+    int GetRenderWidth() const override { return 640; }
+    int GetRenderHeight() const override { return 480; }
+    int GetClientWidth() const override { return 640; }
+    int GetClientHeight() const override { return 480; }
+    void GetPresentRect(int& x, int& y, int& w, int& h) const override { x = y = 0; w = 640; h = 480; }
+    void SetUIMode(bool, float, float) override {}
+    bool IsUIMode() const override { return false; }
+    float GetUIScaleX() const override { return 1.0f; }
+    float GetUIScaleY() const override { return 1.0f; }
+    void SetWorldSubpixelOffset(float dx, float dy) override { subX = dx; subY = dy; }
+    bool UsesWorldOffscreenTarget() const override { return true; }
+    void SetFocus(int, int) override {}
+    void SetClipRect(int, int, int, int) override {}
+    void SetBasePaletteEntries(int, const W2::ColourPalette*) override {}
+    void SetSinglePaletteEntry(int, uint8_t, uint8_t, uint8_t) override {}
+    void SetFadeState(float, float) override {}
+    void RegisterTrueColorBitmap(W2::BitmapImage*, W2Render::TrueColorBitmap&&) override {}
+    void UnregisterTrueColorBitmap(W2::BitmapImage*) override {}
+    bool LoadSpriteFromStream(int, int, int, void*) override { return true; }
+    bool LoadSpriteFromFile(int, int, int, const char*) override { return true; }
+    bool GetSpriteInfo(int, uint32_t*, int*, int*) const override { return true; }
+    bool DestroySprite(int) override { return true; }
+    void FlushBank(int) override {}
+    bool CreateLandscape(int, W2::BitmapImage*, W2::BitmapImage*) override { return true; }
+    void UpdateLandscape(int, int, int, int, int) override {}
+    bool DestroyLandscape(int) override { return true; }
+    void DrawSprite(int, int, int, int) override {}
+    void DrawBitmap(int, int, W2::BitmapImage*, int, int, int, int, int) override {}
+    void DrawChatBitmap(W2::BitmapImage*, int, int, float, float) override {}
+    void DrawLandscape(int, int, int, int) override {}
+    void DrawGradient(int, W2::BitmapImage*) override {}
+    void DrawFillRect(int, int, int, int, int) override {}
+    void DrawLineSingle(int, int, int, int, int) override {}
+    void DrawLineOutlined(int, int, int, int, int, int) override {}
+    void DrawPolygon(const int*, int, int) override {}
+    bool Flip() override { return false; }
+
+    float subX = 0.0f;
+    float subY = 0.0f;
+};
+
+StubRenderer g_stubRenderer;
+
+struct SpriteCmd {
+    int32_t type = 4;
+    int32_t pad1 = 0;
+    int32_t pad2 = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t z = 0;
+    int32_t pad3 = 0;
+    int32_t idAndFlags = 0;
+    int32_t frameFp = 0;
+};
+
+struct LineCmd {
+    int32_t type = 6;
+    int32_t pad1 = 0;
+    int32_t count = 0;
+    int32_t color = 0;
+    int32_t pts[6] = {};
+};
+
+std::vector<int32_t> g_observedX;
+std::vector<int32_t> g_observedY;
+
+void __fastcall CaptureRenderCallback(void* scene, void*, void*, void*) {
+    auto* calls = static_cast<std::vector<void*>*>(scene);
+    g_observedX.clear();
+    g_observedY.clear();
+    for (void* cmd : *calls) {
+        int32_t type = W2::Field<int32_t>(cmd, 0);
+        if (type == 4) {
+            g_observedX.push_back(W2::Field<int32_t>(cmd, 0x0C));
+            g_observedY.push_back(W2::Field<int32_t>(cmd, 0x10));
+        } else if (type == 6) {
+            g_observedX.push_back(W2::Field<int32_t>(cmd, 0x10));
+            g_observedY.push_back(W2::Field<int32_t>(cmd, 0x14));
+        }
+    }
+}
+
+} // namespace
+
+namespace W2 {
+template <typename T>
+T* FakePtrAt(uintptr_t) {
+    return reinterpret_cast<T*>(&g_fakeGamePtr);
+}
+} // namespace W2
+
+#define QueryPerformanceFrequency TestQpf
+#define QueryPerformanceCounter TestQpc
+#define PtrAt FakePtrAt
+#include "../src/motion_interp.cpp"
+#undef QueryPerformanceFrequency
+#undef QueryPerformanceCounter
+#undef PtrAt
+
+namespace W2Render {
+Config& GetConfig() {
+    static Config cfg;
+    return cfg;
+}
+void Log(const char*, ...) {}
+IRenderer& GetRenderer() { return g_stubRenderer; }
+} // namespace W2Render
+
+void TestDirtyRectCoalescing() {
+    using namespace W2Render;
+
+    // 1. 255 overlapping Mortar/Super Banana craters in a blast zone -> 1 merged rect
+    DirtyRectQueue q;
+    for (int i = 0; i < 255; ++i) {
+        int cx = 500 + (i % 16) * 10;
+        int cy = 300 + (i / 16) * 8;
+        q.Add(cx - 32, cy - 32, cx + 32, cy + 32, 1920, 696);
+    }
+    Require(q.IsDirty() && !q.IsDirtyAll(), "255 localized craters should stay localized");
+    Require(q.Rects().size() == 1, "255 overlapping craters must coalesce into 1 rect");
+    const DirtyRect& r = q.Rects()[0];
+    Require(r.x0 == 468 && r.y0 == 268 && r.x1 == 682 && r.y1 == 452, "merged bounds exact");
+
+    // 2. Two distant craters remain 2 small rects
+    q.Clear();
+    q.Add(10, 10, 60, 60, 1920, 696);
+    q.Add(1800, 600, 1850, 650, 1920, 696);
+    Require(!q.IsDirtyAll() && q.Rects().size() == 2, "distant craters stay disjoint");
+
+    // 3. Many scattered craters cap at <= kMaxRects or dirtyAll
+    q.Clear();
+    for (int i = 0; i < 64; ++i) {
+        int x = (i * 29) % 1880;
+        int y = (i * 103) % 660;
+        q.Add(x, y, x + 20, y + 20, 1920, 696);
+    }
+    Require(q.IsDirty(), "scattered craters mark dirty");
+    Require(q.IsDirtyAll() || static_cast<int>(q.Rects().size()) <= DirtyRectQueue::kMaxRects,
+            "dirty rect count bounded");
+
+    // 4. Out-of-bounds clamping & empty rejection
+    q.Clear();
+    q.Add(-50, -50, -10, -10, 1920, 696);
+    Require(!q.IsDirty(), "completely out-of-bounds rect ignored");
+    q.Add(-20, 10, 30, 50, 1920, 696);
+    Require(q.Rects().size() == 1 && q.Rects()[0].x0 == 0 && q.Rects()[0].x1 == 30, "clamped to landscape edge");
+
+    std::puts("PASS: DirtyRectQueue coalescing (255 craters -> 1 rect, disjoint & bounded)");
+}
+
+void TestMotionInterpCorrectnessAndPerf() {
+    using namespace W2Render;
+    GetConfig().smoothMotion = true;
+    ResetMotionInterpolator();
+
+    // 1. Correctness across cell boundaries, negative coordinates, animation wrap, and polylines
+    int32_t cam[4] = { 100 << 16, 100 << 16, 0, 1 << 16 };
+    SpriteCmd sNeg, sBoundary, sWrap;
+    sNeg.x = -(10 << 16); sNeg.y = -(20 << 16); sNeg.idAndFlags = 42; sNeg.frameFp = 0x1000;
+    sBoundary.x = 47 << 16; sBoundary.y = 47 << 16; sBoundary.idAndFlags = 43; sBoundary.frameFp = 0x1000;
+    sWrap.x = 200 << 16; sWrap.y = 200 << 16; sWrap.idAndFlags = 44; sWrap.frameFp = 0xF000;
+
+    LineCmd line;
+    line.count = 2;
+    line.color = 7;
+    line.pts[0] = 300 << 16; line.pts[1] = 300 << 16; line.pts[2] = 0;
+    line.pts[3] = 320 << 16; line.pts[4] = 320 << 16; line.pts[5] = 0;
+
+    std::vector<void*> calls = { &sNeg, &sBoundary, &sWrap, &line };
+
+    // Tick 0
+    g_fakeGame.tickMs = 1000;
+    g_testQpc.QuadPart = 1000000;
+    RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), static_cast<int>(calls.size()),
+                                 reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+
+    // Tick 1 (+20ms): move across negative boundary, across 48px cell boundary, wrap animation, move line
+    sNeg.x = 10 << 16; sNeg.y = -(10 << 16);            // +20px X, +10px Y across 0
+    sBoundary.x = 67 << 16; sBoundary.y = 57 << 16;     // +20px X, +10px Y across cell 0 -> 1
+    sWrap.x = 210 << 16; sWrap.frameFp = 0x0500;        // wrapped frameFp -> must NOT interpolate
+    line.pts[0] = 310 << 16; line.pts[1] = 310 << 16;
+    line.pts[3] = 330 << 16; line.pts[4] = 330 << 16;
+
+    g_fakeGame.tickMs = 1020;
+    g_testQpc.QuadPart = 1020000; // alpha = 0.0
+    RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), static_cast<int>(calls.size()),
+                                 reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+
+    // Mid-tick render (alpha = 0.5)
+    g_testQpc.QuadPart = 1030000;
+    RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), static_cast<int>(calls.size()),
+                                 reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+
+    Require(g_observedX.size() == 4, "all 4 commands rendered");
+    Require(g_observedX[0] == (0 << 16) && g_observedY[0] == -(15 << 16), "negative coord interp exact");
+    Require(g_observedX[1] == (57 << 16) && g_observedY[1] == (52 << 16), "cell boundary interp exact");
+    Require(g_observedX[2] == (210 << 16), "animation wrap skips interp");
+    Require(g_observedX[3] == (305 << 16) && g_observedY[3] == (305 << 16), "polyline interp exact");
+    // Verify verbatim restoration
+    Require(sNeg.x == (10 << 16) && sBoundary.x == (67 << 16) && line.pts[0] == (310 << 16),
+            "GameScene commands restored verbatim");
+    std::puts("PASS: SmoothMotion spatial matching correctness (negatives, boundaries, wrap, polylines)");
+
+    // 2. Worst-case 255-cluster explosion benchmark: 3,000 identical sprites stacked inside 40x40 px
+    ResetMotionInterpolator();
+    constexpr int kBlastSprites = 3000;
+    std::vector<SpriteCmd> blast(kBlastSprites);
+    std::vector<void*> blastCalls(kBlastSprites);
+    for (int i = 0; i < kBlastSprites; ++i) {
+        blast[i].x = (600 + (i % 40)) << 16;
+        blast[i].y = (300 + ((i / 40) % 40)) << 16;
+        blast[i].z = 100 << 16;
+        blast[i].idAndFlags = 77; // identical explosion smoke sprite
+        blast[i].frameFp = (i & 0xFF) << 4;
+        blastCalls[i] = &blast[i];
+    }
+
+    g_fakeGame.tickMs = 2000;
+    g_testQpc.QuadPart = 2000000;
+    RenderInterpolatedWorldScene(&blastCalls, nullptr, cam, blastCalls.data(), kBlastSprites,
+                                 reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+
+    LARGE_INTEGER wallFreq = {}, t0 = {}, t1 = {};
+    ::QueryPerformanceFrequency(&wallFreq);
+    ::QueryPerformanceCounter(&t0);
+
+    // Simulate 10 consecutive 50 Hz ticks with 3,000 dense overlapping sprites
+    for (int tick = 1; tick <= 10; ++tick) {
+        for (int i = 0; i < kBlastSprites; ++i) {
+            blast[i].x += 2 << 16;
+            blast[i].y -= 1 << 16;
+        }
+        g_fakeGame.tickMs = 2000 + static_cast<uint32_t>(tick * 20);
+        g_testQpc.QuadPart = 2000000 + tick * 20000;
+        RenderInterpolatedWorldScene(&blastCalls, nullptr, cam, blastCalls.data(), kBlastSprites,
+                                     reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+    }
+
+    ::QueryPerformanceCounter(&t1);
+    double totalMs = (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0) / static_cast<double>(wallFreq.QuadPart);
+    double perTickMs = totalMs / 10.0;
+    std::printf("PASS: 3,000 stacked explosion sprites matched in %.3f ms/tick (10 ticks = %.2f ms)\n",
+                perTickMs, totalMs);
+    Require(perTickMs < 5.0, "worst-case 3,000-sprite crowded match must be well under 5 ms/tick");
+}
+
+int main() {
+    TestDirtyRectCoalescing();
+    TestMotionInterpCorrectnessAndPerf();
+    return 0;
+}
