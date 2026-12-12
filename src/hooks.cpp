@@ -223,8 +223,8 @@ void DetectMapProperties() {
         fseek(fLand, 0x08, SEEK_SET);
         uint32_t w = 1920, h = 696;
         if (fread(&w, 4, 1, fLand) == 1 && fread(&h, 4, 1, fLand) == 1) {
-            if (w >= 640 && w <= 8192) g_mapWidth = static_cast<int>(w);
-            if (h >= 240 && h <= 4096) g_mapHeight = static_cast<int>(h);
+            if (w >= 640 && w <= 15360) g_mapWidth = static_cast<int>(w);
+            if (h >= 240 && h <= 5568) g_mapHeight = static_cast<int>(h);
         }
         int cavFlag = fgetc(fLand);
         if (cavFlag > 0) {
