@@ -1376,7 +1376,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
 
     if (!g_splitZoomInstalled || !g_frameActive || display != g_frameDisplay) {
         if (GetConfig().smoothMotion && savedCount > 0 && savedCount <= 65536) {
-            RenderInterpolatedWorldScene(scene, display, camera, calls, savedCount, nativeRender);
+            RenderInterpolatedWorldScene(scene, display, camera, calls, savedCount, nativeRender, g_isCavern);
         } else {
             nativeRender(scene, display, camera);
         }
@@ -1417,7 +1417,7 @@ void __fastcall SplitZoom_SceneHook(void* scene, void*, void* display, void* cam
     GetRenderer().SetUIMode(false, 1.0f, 1.0f);
     _ReadWriteBarrier();
     if (GetConfig().smoothMotion) {
-        RenderInterpolatedWorldScene(scene, display, camera, calls, nWorld, nativeRender);
+        RenderInterpolatedWorldScene(scene, display, camera, calls, nWorld, nativeRender, g_isCavern);
     } else {
         nativeRender(scene, display, camera);
     }

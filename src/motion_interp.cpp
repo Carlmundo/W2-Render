@@ -103,6 +103,19 @@ inline int32_t LerpFp(int32_t a, int32_t b, int32_t alphaFp) {
     return a + static_cast<int32_t>((diff * alphaFp + 32768) >> 16);
 }
 
+// GameSceneCamera::confine corrects the rounded pixel, leaving up to half
+// a pixel of residual motion even when tracking against a stationary wall.
+int32_t PinCavernAxis(int32_t pos, int32_t minFp, int32_t maxFp, int viewportPx) {
+    if (viewportPx <= 0 || maxFp <= minFp) return pos;
+    const int32_t halfView = viewportPx * 0x8000;
+    const int32_t low = minFp + halfView;
+    const int32_t high = maxFp - halfView;
+    if (low >= high) return minFp + (maxFp - minFp) / 2;
+    if (pos < low + 0x8000) return low;
+    if (pos >= high - 0x8000) return high;
+    return pos;
+}
+
 inline int FloorDivCell(int32_t fp) {
     const int px = fp >> 16;
     return (px >= 0) ? (px / kCellSizePx) : -(((-px) + (kCellSizePx - 1)) / kCellSizePx);
@@ -505,7 +518,7 @@ void ResetMotionInterpolator() {
 
 void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                                   void* const* worldCalls, int worldCount,
-                                  NativeSceneRenderFn nativeRender) {
+                                  NativeSceneRenderFn nativeRender, bool isCavern) {
     if (!GetConfig().smoothMotion || !camera || worldCount <= 0) {
         GetRenderer().SetWorldSubpixelOffset(0.0f, 0.0f);
         nativeRender(scene, display, camera);
@@ -570,13 +583,28 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
 
     // Compute interpolated camera on a stack-local copy (never modifies Worms 2's camera struct)
     int32_t interpCam[4];
-    int32_t camX = LerpFp(g_prev.cam.x, g_curr.cam.x, alphaFp);
-    int32_t camY = LerpFp(g_prev.cam.y, g_curr.cam.y, alphaFp);
-    int32_t camZ = LerpFp(g_prev.cam.z, g_curr.cam.z, alphaFp);
+    CameraState prev = g_prev.cam;
+    CameraState curr = g_curr.cam;
+    // Use the same live bounds as Game::render, including chat, zoom and rising
+    // water. Pin the endpoints before interpolation so a pan into a wall stays smooth.
+    void* global = isCavern && game ? W2::Field<void*>(game, W2::OFF_GAME_GLOBAL) : nullptr;
+    if (global && prev.z == 0 && curr.z == 0) {
+        for (CameraState* cam : { &prev, &curr }) {
+            cam->x = PinCavernAxis(cam->x, W2::Field<int32_t>(global, W2::OFF_MIN_X_FP),
+                                   W2::Field<int32_t>(global, W2::OFF_MAX_X_FP),
+                                   W2::Field<int>(global, W2::OFF_VIEWPORT_WIDTH));
+            cam->y = PinCavernAxis(cam->y, W2::Field<int32_t>(global, W2::OFF_MIN_Y_FP),
+                                   W2::Field<int32_t>(global, W2::OFF_MAX_Y_FP),
+                                   W2::Field<int>(global, W2::OFF_VIEWPORT_HEIGHT));
+        }
+    }
+    int32_t camX = LerpFp(prev.x, curr.x, alphaFp);
+    int32_t camY = LerpFp(prev.y, curr.y, alphaFp);
+    int32_t camZ = LerpFp(prev.z, curr.z, alphaFp);
     interpCam[0] = camX;
     interpCam[1] = camY;
     interpCam[2] = camZ;
-    interpCam[3] = g_curr.cam.focal;
+    interpCam[3] = curr.focal;
 
     // GameScene::render rounds camera X/Y via ((c + 0x8000) & 0xFFFF0000).
     // Split out the sub-pixel camera remainder so camera pans stay smooth even at 1 px/tick.

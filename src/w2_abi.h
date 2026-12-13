@@ -162,6 +162,15 @@ constexpr uintptr_t VA_GLOBAL_MOUSE_DX     = 0x0047948C;
 constexpr uintptr_t VA_GLOBAL_MOUSE_DY     = 0x00479490;
 constexpr uintptr_t VA_GLOBAL_MOUSE_BTNS   = 0x00479494;
 
+// Game::render passes these GameGlobal fields to GameSceneCamera::confine.
+constexpr size_t OFF_GAME_GLOBAL       = 0x5C9C;
+constexpr size_t OFF_VIEWPORT_WIDTH    = 0x3114;
+constexpr size_t OFF_VIEWPORT_HEIGHT   = 0x3118;
+constexpr size_t OFF_MIN_X_FP          = 0x9DC0;
+constexpr size_t OFF_MAX_X_FP          = 0x9DC4;
+constexpr size_t OFF_MIN_Y_FP          = 0x9DC8;
+constexpr size_t OFF_MAX_Y_FP          = 0x9DCC;
+
 // DD_Display field offsets
 constexpr size_t OFF_DD_WIDTH       = 0x0008;
 constexpr size_t OFF_DD_HEIGHT      = 0x000C;

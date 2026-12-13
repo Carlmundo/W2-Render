@@ -10,7 +10,7 @@ using NativeSceneRenderFn = void (__thiscall*)(void* scene, void* display, void*
 // are restored immediately after nativeRender returns.
 void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
                                   void* const* worldCalls, int worldCount,
-                                  NativeSceneRenderFn nativeRender);
+                                  NativeSceneRenderFn nativeRender, bool isCavern = false);
 
 void ResetMotionInterpolator();
 

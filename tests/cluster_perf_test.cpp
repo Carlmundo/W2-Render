@@ -23,6 +23,8 @@ void Require(bool condition, const char* message) {
 struct FakeGame {
     uint8_t pad[0x48];
     uint32_t tickMs;
+    uint8_t pad2[0x5C9C - 0x4C];
+    void* global;
 };
 
 FakeGame g_fakeGame = {};
@@ -63,7 +65,7 @@ public:
     float GetUIScaleX() const override { return 1.0f; }
     float GetUIScaleY() const override { return 1.0f; }
     void SetWorldSubpixelOffset(float dx, float dy) override { subX = dx; subY = dy; }
-    bool UsesWorldOffscreenTarget() const override { return true; }
+    bool UsesWorldOffscreenTarget() const override { return offscreen; }
     void SetFocus(int, int) override {}
     void SetClipRect(int, int, int, int) override {}
     void SetBasePaletteEntries(int, const W2::ColourPalette*) override {}
@@ -90,6 +92,7 @@ public:
     void DrawPolygon(const int*, int, int) override {}
     bool Flip() override { return false; }
 
+    bool offscreen = true;
     float subX = 0.0f;
     float subY = 0.0f;
 };
@@ -118,8 +121,11 @@ struct LineCmd {
 
 std::vector<int32_t> g_observedX;
 std::vector<int32_t> g_observedY;
+int32_t g_observedCamX, g_observedCamY;
 
-void __fastcall CaptureRenderCallback(void* scene, void*, void*, void*) {
+void __fastcall CaptureRenderCallback(void* scene, void*, void*, void* camera) {
+    g_observedCamX = W2::Field<int32_t>(camera, 0);
+    g_observedCamY = W2::Field<int32_t>(camera, 4);
     auto* calls = static_cast<std::vector<void*>*>(scene);
     g_observedX.clear();
     g_observedY.clear();
@@ -201,6 +207,66 @@ void TestDirtyRectCoalescing() {
     Require(q.Rects().size() == 1 && q.Rects()[0].x0 == 0 && q.Rects()[0].x1 == 30, "clamped to landscape edge");
 
     std::puts("PASS: DirtyRectQueue coalescing (255 craters -> 1 rect, disjoint & bounded)");
+}
+
+void TestCavernCamera() {
+    using namespace W2Render;
+    GetConfig().smoothMotion = true;
+    constexpr int px = 65536;
+    alignas(4) uint8_t global[0x9DD0] = {};
+    g_fakeGame.global = global;
+    W2::Field<int>(global, 0x9DC0) = 2 * px;
+    W2::Field<int>(global, 0x9DC4) = 1918 * px;
+    W2::Field<int>(global, 0x9DC8) = 2 * px;
+    W2::Field<int>(global, 0x9DCC) = 856 * px;
+    W2::Field<int>(global, 0x3118) = 480;
+    SpriteCmd sprite;
+    sprite.x = 100 * px;
+    std::vector<void*> calls = { &sprite };
+    auto render = [&](int x, int y, int tick, int elapsed, bool cavern = true) {
+        int32_t cam[4] = { x, y, 0, px };
+        g_fakeGame.tickMs = 1000 + tick * 20;
+        g_testQpc.QuadPart = 1000000 + tick * 20000 + elapsed;
+        RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), 1,
+                                     reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback), cavern);
+        Require(cam[0] == x && cam[1] == y && sprite.x == 100 * px, "native camera and sprite restored");
+    };
+
+    for (bool offscreen : { true, false }) {
+        g_stubRenderer.offscreen = offscreen;
+        for (int center : { 960, 322, 1598 }) {
+            ResetMotionInterpolator();
+            W2::Field<int>(global, 0x3114) = center == 960 ? 1916 : 640;
+            // Native confinement corrects the rounded pixel, leaving a changing remainder.
+            int edge = center * px;
+            render(edge - px / 4, 400 * px, 0, 0);
+            render(edge + px / 4, 401 * px, 1, 0);
+            render(edge + px / 4, 401 * px, 1, 5000);
+            Require(g_observedCamX == edge && g_stubRenderer.subX == 0 && g_observedX[0] == sprite.x,
+                    "cavern wall must stay fixed between ticks");
+            Require(g_observedCamY == 400 * px + px / 4, "vertical pan stays smooth at side wall");
+        }
+    }
+    g_stubRenderer.offscreen = true;
+    ResetMotionInterpolator();
+    W2::Field<int>(global, 0x3114) = 641;
+    W2::Field<int>(global, 0x3118) = 854;
+    const int left = 322 * px + px / 2;
+    render(left - px / 4, 429 * px + px / 4, 0, 0);
+    Require(g_observedCamX == left && g_observedCamY == 429 * px, "odd width and full height");
+    render(left + 3 * px, 429 * px, 1, 0);
+    render(left + 3 * px, 429 * px, 1, 5000);
+    Require(g_observedCamX == left + 3 * px / 4 && g_stubRenderer.subX == 0.25f,
+            "smooth pan away from wall");
+    W2::Field<int>(global, 0x3114) = 1916;
+    render(left + 3 * px, 429 * px, 1, 10000);
+    Require(g_observedCamX == 960 * px, "zoom out between ticks uses live bounds");
+
+    ResetMotionInterpolator();
+    render(960 * px + px / 4, 429 * px, 0, 0, false);
+    Require(g_stubRenderer.subX == 0.25f, "open maps retain subpixel motion");
+    g_fakeGame.global = nullptr;
+    std::puts("PASS: SmoothMotion cavern camera confinement");
 }
 
 void TestMotionInterpCorrectnessAndPerf() {
@@ -301,6 +367,7 @@ void TestMotionInterpCorrectnessAndPerf() {
 
 int main() {
     TestDirtyRectCoalescing();
+    TestCavernCamera();
     TestMotionInterpCorrectnessAndPerf();
     return 0;
 }
