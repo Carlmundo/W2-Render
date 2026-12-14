@@ -101,7 +101,7 @@ StubRenderer g_stubRenderer;
 
 struct SpriteCmd {
     int32_t type = 4;
-    int32_t pad1 = 0;
+    int32_t depth = 0;
     int32_t pad2 = 0;
     int32_t x = 0;
     int32_t y = 0;
@@ -131,12 +131,21 @@ void __fastcall CaptureRenderCallback(void* scene, void*, void*, void* camera) {
     g_observedY.clear();
     for (void* cmd : *calls) {
         int32_t type = W2::Field<int32_t>(cmd, 0);
-        if (type == 4) {
+        if (type == 0) {
+            // GameScene truncates fill edges, while the backends round sprite positions.
+            g_observedX.push_back(W2::Field<int32_t>(cmd, 0x0C) >> 16);
+            g_observedY.push_back(W2::Field<int32_t>(cmd, 0x10) >> 16);
+        } else if (type == 4) {
             g_observedX.push_back(W2::Field<int32_t>(cmd, 0x0C));
             g_observedY.push_back(W2::Field<int32_t>(cmd, 0x10));
         } else if (type == 6) {
             g_observedX.push_back(W2::Field<int32_t>(cmd, 0x10));
             g_observedY.push_back(W2::Field<int32_t>(cmd, 0x14));
+        } else if (type == 7) {
+            for (int i = 0; i < W2::Field<int32_t>(cmd, 0x08); ++i) {
+                g_observedX.push_back(W2::Field<int32_t>(cmd, 0x14 + i * 12));
+                g_observedY.push_back(W2::Field<int32_t>(cmd, 0x18 + i * 12));
+            }
         }
     }
 }
@@ -209,6 +218,43 @@ void TestDirtyRectCoalescing() {
     std::puts("PASS: DirtyRectQueue coalescing (255 craters -> 1 rect, disjoint & bounded)");
 }
 
+void TestMotionCadence() {
+    using namespace W2Render;
+    GetConfig().smoothMotion = true;
+    g_stubRenderer.offscreen = true;
+    constexpr int px = 65536;
+    SpriteCmd sprite;
+    sprite.idAndFlags = 42;
+    std::vector<void*> calls = { &sprite };
+    auto render = [&](int elapsedUs, int tickMs) {
+        g_testQpc.QuadPart = 1000000 + elapsedUs;
+        g_fakeGame.tickMs = 1000 + tickMs;
+        sprite.x = tickMs * px;
+        int32_t cam[4] = { 0, -sprite.x, 0, px };
+        RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), 1,
+                                     reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+    };
+
+    // Move both axes at 1 px/ms. At 30 Hz some renders span two simulation ticks.
+    for (int fps : { 30, 60, 120, 144 }) {
+        ResetMotionInterpolator();
+        for (int frame = 0; frame <= fps; ++frame) {
+            const int us = frame * 1000000 / fps;
+            render(us, us / 20000 * 20);
+            const int expected = std::lround(std::max(0, us - 20000) * (px / 1000.0));
+            // Rounding the 16.16 interpolation fraction over 40 px costs at most 20 units.
+            Require(std::abs(g_observedX[0] - expected) <= 20 && std::abs(g_observedCamY + expected) <= 20,
+                    "sprite and camera should follow render time with a steady one-tick delay");
+        }
+    }
+
+    render(1510000, 1120);
+    Require(g_observedX[0] == 1120 * px && g_observedCamY == -1120 * px, "snap after a long stall");
+    render(1540000, 1140);
+    Require(g_observedX[0] == 1130 * px && g_observedCamY == -1130 * px, "resume from the new tick clock");
+    std::puts("PASS: SmoothMotion cadence at 30, 60, 120 and 144 Hz and stall recovery");
+}
+
 void TestCavernCamera() {
     using namespace W2Render;
     GetConfig().smoothMotion = true;
@@ -267,6 +313,232 @@ void TestCavernCamera() {
     Require(g_stubRenderer.subX == 0.25f, "open maps retain subpixel motion");
     g_fakeGame.global = nullptr;
     std::puts("PASS: SmoothMotion cavern camera confinement");
+}
+
+void TestProjectileTrail() {
+    using namespace W2Render;
+    GetConfig().smoothMotion = true;
+    ResetMotionInterpolator();
+    constexpr int px = 65536;
+    int32_t cam[4] = { 0, 0, 0, px };
+    SpriteCmd missile;
+    missile.depth = 0x50003;
+    missile.idAndFlags = 471;
+    missile.x = 210 * px;
+    missile.y = 140 * px;
+    SpriteCmd older = missile;
+    older.depth = 0x60000;
+    older.idAndFlags = 629;
+    // The missile will also pass through a different puff's previous position.
+    SpriteCmd crossing = older;
+    crossing.x = 242 * px;
+    crossing.y = 164 * px;
+    crossing.frameFp = 5242;
+    std::vector<void*> calls = { &missile, &older, &crossing };
+    auto render = [&](int tick, int elapsed) {
+        g_fakeGame.tickMs = 1000 + tick * 20;
+        g_testQpc.QuadPart = 1000000 + tick * 20000 + elapsed;
+        RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), static_cast<int>(calls.size()),
+                                     reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+    };
+    render(0, 0);
+
+    // Two new puffs are emitted at the same position. The previous puff drifts away.
+    missile.x += 32 * px;
+    missile.y += 24 * px;
+    SpriteCmd puff = older;
+    puff.x = missile.x;
+    puff.y = missile.y;
+    SpriteCmd second = puff;
+    older.x -= px;
+    older.frameFp = 5242;
+    crossing.y += px;
+    crossing.frameFp += 5242;
+    calls = { &puff, &older, &missile, &second, &crossing };
+    render(1, 0);
+    Require(g_observedX[0] == 210 * px && g_observedY[0] == 140 * px,
+            "fresh exhaust must not appear a tick ahead of the missile");
+    render(1, 10000);
+    Require(g_observedX[2] == 226 * px && g_observedY[2] == 152 * px, "missile stays interpolated");
+    for (int i : { 0, 3 }) {
+        Require(g_observedX[i] == g_observedX[2] && g_observedY[i] == g_observedY[2],
+                "both new puffs follow the interpolated missile");
+    }
+    Require(g_observedX[1] == 210 * px - px / 2 && g_observedY[1] == 140 * px,
+            "previous exhaust retains its own drift");
+    Require(g_observedY[4] == 164 * px + px / 2, "fresh exhaust must not steal a nearby puff's match");
+    Require(missile.x == 242 * px && missile.y == 164 * px && puff.x == missile.x && puff.y == missile.y &&
+            second.x == missile.x && second.y == missile.y, "projectile and trail commands restored");
+
+    // Missing the next render leaves an extra puff halfway along the path,
+    // already one animation step old and displaced by one pixel of drift.
+    puff.frameFp = second.frameFp = 2 * 5242;
+    older.frameFp += 2 * 5242;
+    crossing.frameFp += 2 * 5242;
+    SpriteCmd intermediate = puff;
+    intermediate.x += 15 * px;
+    intermediate.y += 12 * px;
+    intermediate.frameFp = 5242;
+    missile.x += 32 * px;
+    missile.y += 24 * px;
+    SpriteCmd newest = puff;
+    newest.x = missile.x;
+    newest.y = missile.y;
+    newest.frameFp = 0;
+    calls.push_back(&intermediate);
+    calls.push_back(&newest);
+    render(3, 0);
+    Require(g_observedX[2] == 258 * px && g_observedY[2] == 176 * px &&
+            g_observedX[5] == g_observedX[2] - px && g_observedY[5] == g_observedY[2],
+            "the missile has reached the skipped tick's puff and the puff keeps its drift");
+    render(3, 10000);
+    Require(g_observedX[5] < g_observedX[2] && g_observedY[5] < g_observedY[2] &&
+            g_observedX[6] == g_observedX[2] && g_observedY[6] == g_observedY[2],
+            "intermediate exhaust trails the missile while the latest puff follows it");
+    std::puts("PASS: SmoothMotion projectile trails");
+}
+
+void TestMotionMatching() {
+    using namespace W2Render;
+    constexpr int px = 65536;
+    int32_t cam[4] = { 0, 0, 0, px };
+    TickSnapshot prev, curr;
+    auto matches = [&](void* a, void* b) {
+        CaptureSnapshot(cam, &a, 1, prev);
+        CaptureSnapshot(cam, &b, 1, curr);
+        MatchSnapshots(prev, curr);
+        return curr.items[0].hasPrev != 0;
+    };
+
+    // Native fill3d is eight words. The next draw command can change independently.
+    int32_t fill[] = { 0, 0x160004, 10, 0, 100 * px, 640 * px, 144 * px, 0, 9 };
+    int32_t rising[] = { 0, 0x160004, 10, 0, 99 * px, 640 * px, 143 * px, 0, 4 };
+    Require(matches(fill, rising), "water fill must use its own colour");
+    rising[8] = fill[8];
+    rising[2] = 11;
+    Require(!matches(fill, rising), "different fill colours stay separate");
+    rising[2] = 10;
+    rising[1] = 0x20001;
+    Require(!matches(fill, rising), "water layers stay separate");
+    rising[1] = fill[1];
+    rising[5] += 100 * px;
+    Require(!matches(fill, rising), "a distant second corner cannot stretch a fill");
+
+    SpriteCmd a, b;
+    b.x = 12 * px;
+    a.depth = b.depth = 0x40000;
+    a.idAndFlags = b.idAndFlags = 500;
+    a.frameFp = 0xC000;
+    b.frameFp = 0x10000;
+    Require(matches(&a, &b), "aircraft continue through a full animation cycle");
+    a.frameFp = 0xF000;
+    b.frameFp = 0x0400;
+    a.depth = b.depth = 0x50001;
+    a.idAndFlags = b.idAndFlags = 471;
+    Require(matches(&a, &b), "projectile heading can cross zero");
+    a.idAndFlags = 462;
+    b.idAndFlags = 465 | 0x40000;
+    Require(matches(&a, &b), "pigeon changes speed and facing");
+    a.idAndFlags = 466;
+    b.idAndFlags = 467;
+    Require(matches(&a, &b), "alternating flying sheep sprites");
+    b.idAndFlags = 471;
+    Require(!matches(&a, &b), "unrelated projectiles stay separate");
+    a.depth = b.depth = 0xB0004;
+    a.frameFp = b.frameFp = 0;
+    a.idAndFlags = 18;
+    b.idAndFlags = 20;
+    Require(matches(&a, &b), "flying worm variant changes");
+    a.idAndFlags = 37;
+    b.idAndFlags = 38;
+    Require(matches(&a, &b), "worm walks onto a slope");
+    a.idAndFlags = b.idAndFlags = 6;
+    a.depth = 0x16FFFF;
+    b.depth = 0x16FFFE;
+    Require(!matches(&a, &b), "crossing debris cannot swap tracks");
+    std::puts("PASS: SmoothMotion water layers, animation cycles and sprite variants");
+}
+
+void TestSceneChanges() {
+    using namespace W2Render;
+    ResetMotionInterpolator();
+    constexpr int px = 65536;
+    g_stubRenderer.offscreen = true;
+    int32_t cam[4] = { px / 4, 0, 0, px };
+    SpriteCmd moving;
+    moving.idAndFlags = 42;
+    int32_t hud[] = { 3, 1, 80 * px, 50 * px, 30, 0 };
+    int32_t fill[] = { 0, 0x20001, 10, 100 * px, 0, 640 * px, 40 * px, 0 };
+    std::vector<void*> calls = { &moving };
+    auto render = [&](int elapsed) {
+        g_testQpc.QuadPart = 1000000 + elapsed;
+        g_fakeGame.tickMs = 1000 + (elapsed / 20000) * 20;
+        RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), static_cast<int>(calls.size()),
+                                     reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+    };
+    render(0);
+    moving.x = 20 * px;
+    render(20000);
+    calls = { hud, &moving, fill };
+    render(25000);
+    Require(g_observedX[0] == 5 * px - px / 4 && g_stubRenderer.subX == 0,
+            "overlay appearing mid-tick leaves world interpolation active and HUD stationary");
+    Require(g_observedX[1] == 100 && fill[3] == 100 * px, "fractional pan keeps water fill aligned");
+    calls = { &moving, hud, fill };
+    render(30000);
+    Require(g_observedX[0] == 10 * px - px / 4, "changed scene order keeps interpolation");
+    calls = { &moving };
+    render(35000);
+    Require(g_observedX[0] == 15 * px && g_stubRenderer.subX == 0.25f,
+            "world-only pass still uses subpixel upscaling");
+    moving.idAndFlags = 43;
+    render(36000);
+    Require(g_observedX[0] == moving.x, "replacement sprite must not inherit stale motion at the same location");
+    Require(moving.x == 20 * px && hud[2] == 80 * px && hud[3] == 50 * px, "scene commands restored");
+    std::puts("PASS: SmoothMotion HUD isolation and mid-tick scene changes");
+}
+
+void TestRopeMotion() {
+    using namespace W2Render;
+    ResetMotionInterpolator();
+    constexpr int px = 65536;
+    int32_t cam[4] = { 0, 0, 0, px };
+    int32_t rope[5 + 257 * 3] = { 7, 0xC0000, 0, 7, 9 };
+    SpriteCmd worm;
+    worm.idAndFlags = 18;
+    worm.depth = 0xB0004;
+    std::vector<void*> calls = { &worm, rope };
+    auto render = [&](int tick, int count, int length) {
+        rope[2] = count;
+        for (int i = 0; i < count; ++i) {
+            rope[5 + 3 * i] = (i == count - 1 ? length : 8 * i) * px;
+        }
+        worm.x = length * px;
+        g_fakeGame.tickMs = 1000 + tick * 20;
+        g_testQpc.QuadPart = 1000000 + tick * 20000;
+        auto draw = [&]() {
+            RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), 2,
+                                         reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+        };
+        draw();
+        g_testQpc.QuadPart += 10000;
+        draw();
+        Require(rope[2] == count && rope[5 + 3 * (count - 1)] == length * px && worm.x == length * px,
+                "rope and worm restored");
+    };
+    render(0, 3, 14);
+    render(1, 4, 18);
+    Require(g_observedX[1] == 0 && g_observedX[3] == 15 * px && g_observedX.back() == g_observedX[0],
+            "new segment extends from the previous worm position");
+    render(2, 3, 12);
+    Require(g_observedX.back() == 15 * px && g_observedX.back() == g_observedX[0],
+            "retracting rope stays attached to the worm");
+    render(3, 2, 20);
+    Require(g_observedX.back() == 20 * px, "a new two-point hook is independent of the attached rope");
+    render(4, 256, 2038);
+    render(5, 257, 2042);
+    Require(g_observedX.back() == 2040 * px, "maximum 256-segment rope");
+    std::puts("PASS: SmoothMotion rope extension and retraction");
 }
 
 void TestMotionInterpCorrectnessAndPerf() {
@@ -367,7 +639,12 @@ void TestMotionInterpCorrectnessAndPerf() {
 
 int main() {
     TestDirtyRectCoalescing();
+    TestMotionCadence();
     TestCavernCamera();
+    TestProjectileTrail();
+    TestMotionMatching();
+    TestSceneChanges();
+    TestRopeMotion();
     TestMotionInterpCorrectnessAndPerf();
     return 0;
 }
