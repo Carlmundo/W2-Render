@@ -109,7 +109,7 @@ inline int32_t LerpFp(int32_t a, int32_t b, int32_t alphaFp) {
 
 // GameSceneCamera::confine corrects the rounded pixel, leaving up to half
 // a pixel of residual motion even when tracking against a stationary wall.
-int32_t PinCavernAxis(int32_t pos, int32_t minFp, int32_t maxFp, int viewportPx) {
+int32_t PinCameraAxis(int32_t pos, int32_t minFp, int32_t maxFp, int viewportPx) {
     if (viewportPx <= 0 || maxFp <= minFp) return pos;
     const int32_t halfView = viewportPx * 0x8000;
     const int32_t low = minFp + halfView;
@@ -690,15 +690,18 @@ void RenderInterpolatedWorldScene(void* scene, void* display, void* camera,
     int32_t interpCam[4];
     CameraState prev = g_prev.cam;
     CameraState curr = g_curr.cam;
-    // Use the same live bounds as Game::render, including chat, zoom and rising
-    // water. Pin the endpoints before interpolation so a pan into a wall stays smooth.
-    void* global = isCavern && game ? W2::Field<void*>(game, W2::OFF_GAME_GLOBAL) : nullptr;
+    // Closing chat expands the viewport and moves the display focus immediately.
+    // Confine both endpoints to the live height on every map so the old camera
+    // can't pull the world past the bottom edge between ticks.
+    void* global = game ? W2::Field<void*>(game, W2::OFF_GAME_GLOBAL) : nullptr;
     if (global && prev.z == 0 && curr.z == 0) {
         for (CameraState* cam : { &prev, &curr }) {
-            cam->x = PinCavernAxis(cam->x, W2::Field<int32_t>(global, W2::OFF_MIN_X_FP),
-                                   W2::Field<int32_t>(global, W2::OFF_MAX_X_FP),
-                                   W2::Field<int>(global, W2::OFF_VIEWPORT_WIDTH));
-            cam->y = PinCavernAxis(cam->y, W2::Field<int32_t>(global, W2::OFF_MIN_Y_FP),
+            if (isCavern) {
+                cam->x = PinCameraAxis(cam->x, W2::Field<int32_t>(global, W2::OFF_MIN_X_FP),
+                                       W2::Field<int32_t>(global, W2::OFF_MAX_X_FP),
+                                       W2::Field<int>(global, W2::OFF_VIEWPORT_WIDTH));
+            }
+            cam->y = PinCameraAxis(cam->y, W2::Field<int32_t>(global, W2::OFF_MIN_Y_FP),
                                    W2::Field<int32_t>(global, W2::OFF_MAX_Y_FP),
                                    W2::Field<int>(global, W2::OFF_VIEWPORT_HEIGHT));
         }

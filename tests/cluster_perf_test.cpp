@@ -255,17 +255,19 @@ void TestMotionCadence() {
     std::puts("PASS: SmoothMotion cadence at 30, 60, 120 and 144 Hz and stall recovery");
 }
 
-void TestCavernCamera() {
+void TestCameraConfinement() {
     using namespace W2Render;
     GetConfig().smoothMotion = true;
     constexpr int px = 65536;
+    constexpr int maxY = 856 * px;
+    constexpr int screenH = 480;
     alignas(4) uint8_t global[0x9DD0] = {};
     g_fakeGame.global = global;
     W2::Field<int>(global, 0x9DC0) = 2 * px;
     W2::Field<int>(global, 0x9DC4) = 1918 * px;
     W2::Field<int>(global, 0x9DC8) = 2 * px;
-    W2::Field<int>(global, 0x9DCC) = 856 * px;
-    W2::Field<int>(global, 0x3118) = 480;
+    W2::Field<int>(global, 0x9DCC) = maxY;
+    W2::Field<int>(global, 0x3118) = screenH;
     SpriteCmd sprite;
     sprite.x = 100 * px;
     std::vector<void*> calls = { &sprite };
@@ -309,10 +311,41 @@ void TestCavernCamera() {
     Require(g_observedCamX == 960 * px, "zoom out between ticks uses live bounds");
 
     ResetMotionInterpolator();
-    render(960 * px + px / 4, 429 * px, 0, 0, false);
-    Require(g_stubRenderer.subX == 0.25f, "open maps retain subpixel motion");
+    W2::Field<int>(global, W2::OFF_VIEWPORT_HEIGHT) = screenH;
+    render(960 * px + px / 4, 429 * px + px / 4, 0, 0, false);
+    Require(g_stubRenderer.subX == 0.25f && g_stubRenderer.subY == 0.25f,
+            "open maps retain subpixel motion away from the vertical limits");
+
+    // Closing chat moves the display focus up immediately. With the mouse
+    // holding the camera at the bottom, the world must stay fixed on screen.
+    W2::Field<int>(global, W2::OFF_VIEWPORT_WIDTH) = 640;
+    for (bool cavern : { false, true }) {
+        W2::Field<int>(global, W2::OFF_MIN_Y_FP) = (cavern ? 2 : -2046) * px;
+        for (bool offscreen : { true, false }) {
+            g_stubRenderer.offscreen = offscreen;
+            ResetMotionInterpolator();
+            for (int tick = 0; tick <= 2; ++tick) {
+                const int chatRows = 24 - 12 * tick;
+                const int height = screenH - chatRows;
+                W2::Field<int>(global, W2::OFF_VIEWPORT_HEIGHT) = height;
+                const int focusY = chatRows + height / 2;
+                const int y = maxY - height * px / 2 + (tick == 1 ? px / 4 : 0);
+                for (int elapsed : { 0, 5000, 15000 }) {
+                    render((960 + 4 * tick) * px, y, tick, elapsed, cavern);
+                    Require(focusY * px + maxY - g_observedCamY == screenH * px &&
+                            g_stubRenderer.subY == 0 && g_observedY[0] == sprite.y,
+                            "bottom edge stays fixed as chat scrolls up");
+                }
+            }
+            Require(g_observedCamX == 967 * px, "horizontal pan stays smooth while chat closes");
+            const int bottom = maxY - screenH * px / 2;
+            render(968 * px, bottom - 4 * px, 3, 10000, cavern);
+            Require(g_observedCamY == bottom - 2 * px, "smooth pan away from the bottom after chat closes");
+        }
+    }
+    g_stubRenderer.offscreen = true;
     g_fakeGame.global = nullptr;
-    std::puts("PASS: SmoothMotion cavern camera confinement");
+    std::puts("PASS: SmoothMotion camera confinement and chat scrolling");
 }
 
 void TestProjectileTrail() {
@@ -640,7 +673,7 @@ void TestMotionInterpCorrectnessAndPerf() {
 int main() {
     TestDirtyRectCoalescing();
     TestMotionCadence();
-    TestCavernCamera();
+    TestCameraConfinement();
     TestProjectileTrail();
     TestMotionMatching();
     TestSceneChanges();
