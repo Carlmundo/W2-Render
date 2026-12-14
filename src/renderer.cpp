@@ -94,7 +94,9 @@ bool InitializeRenderer(HWND hwnd, int renderWidth, int renderHeight) {
 bool IsPresentationSuspended(HWND hwnd) {
     // The game's active/minimized flags are deliberately kept clear of focus
     // changes. Use the actual window state when deciding whether to present.
-    return hwnd && (IsIconic(hwnd) || !IsWindowVisible(hwnd) || GetForegroundWindow() != hwnd);
+    if (!hwnd) return false;
+    if (IsIconic(hwnd) || !IsWindowVisible(hwnd)) return true;
+    return !GetConfig().backgroundRender && GetForegroundWindow() != hwnd;
 }
 
 bool FramePresentationState::IsSuspended(HWND hwnd) {

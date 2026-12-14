@@ -4,6 +4,8 @@
 #include "motion_interp.h"
 #include "w2_abi.h"
 #include <windowsx.h>
+#include <mmsystem.h>
+#include <dsound.h>
 #include <intrin.h>
 #include <algorithm>
 #include <cmath>
@@ -2202,6 +2204,28 @@ bool PatchVtableSlot(size_t slotIndex, const void* fn) {
     return W2::WriteMemory(reinterpret_cast<void*>(addr), &ptr, 4);
 }
 
+void EnableBackgroundSound() {
+    if (!GetConfig().backgroundAudio) return;
+
+    // DD_Sound::play duplicates the secondary buffer created for each WAV.
+    // Set its focus policy at load time and leave the primary buffer alone.
+    constexpr uint8_t kSetFlags[] = { 0xC7, 0x44, 0x24, 0x38 }; // mov [esp+38h], imm32
+    constexpr DWORD kOriginalFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRLFREQUENCY |
+                                     DSBCAPS_CTRLPAN | DSBCAPS_CTRLVOLUME;
+    const auto* code = W2::PtrAt<uint8_t>(W2::VA_SOUND_LOAD_SET_FLAGS);
+    DWORD flags;
+    std::memcpy(&flags, code + sizeof(kSetFlags), sizeof(flags));
+    if (std::memcmp(code, kSetFlags, sizeof(kSetFlags)) != 0 ||
+        (flags & ~DSBCAPS_GLOBALFOCUS) != kOriginalFlags) {
+        Log("Background sound skipped: unexpected sound buffer setup.");
+        return;
+    }
+    if (flags & DSBCAPS_GLOBALFOCUS) return;
+    if (!W2::PatchDword(W2::VA_SOUND_LOAD_SET_FLAGS + sizeof(kSetFlags), flags | DSBCAPS_GLOBALFOCUS)) {
+        Log("Could not enable background sound.");
+    }
+}
+
 } // namespace
 
 bool InstallHooks() {
@@ -2271,7 +2295,10 @@ bool InstallHooks() {
     // 8. Chat font & layout hooks ([Enhance] ChatFont in render.ini)
     InstallChatFontHooks();
 
-    // 8. Apply initial resolution patch before Init_Game runs
+    // 9. Keep audio independent of frame presentation when focus changes.
+    EnableBackgroundSound();
+
+    // 10. Apply initial resolution patch before Init_Game runs
     DetectMapProperties();
     const Config& cfg = GetConfig();
     int desktopW = GetSystemMetrics(SM_CXSCREEN);

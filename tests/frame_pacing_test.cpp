@@ -108,9 +108,12 @@ bool D3D9Renderer::Initialize(HWND, int, int) { std::abort(); }
 int main() {
     using namespace W2Render;
     HWND window = reinterpret_cast<HWND>(1);
+    Require(GetConfig().backgroundRender, "background rendering defaults to on");
     Require(!IsPresentationSuspended(window), "foreground presentation");
     foreground = reinterpret_cast<HWND>(2);
-    Require(IsPresentationSuspended(window), "alt-tab without minimizing");
+    Require(!IsPresentationSuspended(window), "alt-tab keeps drawing by default");
+    GetConfig().backgroundRender = false;
+    Require(IsPresentationSuspended(window), "BackgroundRender=0 suspends drawing on alt-tab");
     foreground = window;
     minimized = true;
     Require(IsPresentationSuspended(window), "minimized presentation");
@@ -224,4 +227,30 @@ int main() {
     ResetFrameLimiter();
     Require(beginCalls == endCalls, "balanced timer resolution requests");
     std::puts("PASS: foreground caps, focus transitions, slow frames, timer cleanup");
+
+    // A visible window on another monitor should keep the same frame deadline
+    // across focus changes, even when the configured cap is below 100 Hz.
+    GetConfig().backgroundRender = true;
+    GetConfig().limitFps = 25;
+    frame.Reset();
+    WaitForFrameLimit(frame.IsSuspended(window));
+    for (HWND active : {reinterpret_cast<HWND>(2), window}) {
+        foreground = active;
+        frame.Reset();
+        Require(!frame.IsSuspended(window), "BackgroundRender keeps a visible window drawing");
+        start = clockTicks;
+        WaitForFrameLimit(frame.IsSuspended(window));
+        Require(clockTicks - start >= 39000 && clockTicks - start < 41000,
+                "BackgroundRender preserves the 25 FPS cap across focus changes");
+    }
+    foreground = reinterpret_cast<HWND>(2);
+    minimized = true;
+    Require(IsPresentationSuspended(window), "BackgroundRender still skips minimized windows");
+    minimized = false;
+    visible = false;
+    Require(IsPresentationSuspended(window), "BackgroundRender still skips hidden windows");
+    visible = true;
+    Require(!IsPresentationSuspended(window), "restoring without focus resumes drawing");
+    ResetFrameLimiter();
+    std::puts("PASS: BackgroundRender visibility and frame pacing");
 }

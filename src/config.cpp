@@ -50,6 +50,10 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "VSync = 1\r\n\r\n"
         "; Frame rate limit (0 = unlimited)\r\n"
         "LimitFPS = 0\r\n\r\n"
+        "; Draw the game when it is not focused\r\n"
+        "BackgroundRender = 1\r\n\r\n"
+        "; Play audio when the game is not focused\r\n"
+        "BackgroundAudio = 1\r\n\r\n"
         "[Enhance]\r\n"
         "; Texture filter - nearest or bicubic (original or smooth)\r\n"
         "TextureFilter = bicubic\r\n\r\n"
@@ -57,7 +61,7 @@ static void WriteDefaultIni(const std::string& iniPath) {
         "SmoothSkyGradient = 1\r\n\r\n"
         "; Motion interpolation - 0 = original 50 Hz, 1 = smooth high-FPS movement\r\n"
         "SmoothMotion = 1\r\n\r\n"
-        "; In-game chat font - default (original), small, medium, or large\r\n"
+        "; Chat font size - default (original), small, medium, or large\r\n"
         "ChatFont = medium\r\n\r\n"
         "[Zoom]\r\n"
         "; Enable in-game zooming (hold Ctrl to zoom UI)\r\n"
@@ -146,6 +150,8 @@ void LoadConfig(HMODULE hModule) {
     g_config.vsync = GetPrivateProfileIntA("Display", "VSync", 1, ini) != 0;
     g_config.limitFps = GetPrivateProfileIntA("Display", "LimitFPS", 0, ini);
     if (g_config.limitFps < 0) g_config.limitFps = 0;
+    g_config.backgroundRender = GetPrivateProfileIntA("Display", "BackgroundRender", 1, ini) != 0;
+    g_config.backgroundAudio = GetPrivateProfileIntA("Display", "BackgroundAudio", 1, ini) != 0;
 
     GetPrivateProfileStringA("Enhance", "TextureFilter", "bicubic", buf, sizeof(buf), ini);
     std::string filt = ToLower(buf);
@@ -210,10 +216,12 @@ void LoadConfig(HMODULE hModule) {
     }
 
     Log("W2-Render initialized. INI: %s", g_config.iniPath.c_str());
-    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d Filter=%s Sky=%d SmoothMotion=%d Zoom=%d ChatFont=%s",
+    Log("Renderer=%s DisplayMode=%s OpenWidth=%d OpenHeight=%d Cavern=%dx%d VSync=%d LimitFPS=%d "
+        "BackgroundRender=%d BackgroundAudio=%d Filter=%s Sky=%d SmoothMotion=%d Zoom=%d ChatFont=%s",
         apiStr.c_str(), mode.c_str(), g_config.width, g_config.height,
         g_config.cavernWidth, g_config.cavernHeight,
-        g_config.vsync ? 1 : 0, g_config.limitFps, filt.c_str(),
+        g_config.vsync ? 1 : 0, g_config.limitFps,
+        g_config.backgroundRender ? 1 : 0, g_config.backgroundAudio ? 1 : 0, filt.c_str(),
         g_config.smoothSkyGradient ? 1 : 0,
         g_config.smoothMotion ? 1 : 0,
         g_config.enableZoom ? 1 : 0,

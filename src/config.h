@@ -44,6 +44,8 @@ struct Config {
     int cavernHeight = 0;   // 0 = use height (safely clamped)
     bool vsync = true;
     int limitFps = 0;       // 0 = unlimited
+    bool backgroundRender = true;
+    bool backgroundAudio = true;
 
     // Enhance ([Enhance] in render.ini)
     TextureFilter textureFilter = TextureFilter::Bicubic;
