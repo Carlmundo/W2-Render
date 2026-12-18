@@ -130,6 +130,20 @@ bool IsMissile(const CapturedItem& item) {
     return item.type == 4 && (item.depth & 0xFFFF0001u) == 0x50001;
 }
 
+bool IsWormSprite(const CapturedItem& item) {
+    // Task_Worm draws its body at depth 0xB0000 + 4 * zOrder.
+    return item.type == 4 && (item.depth & 0xFFFF0003u) == 0xB0000;
+}
+
+bool IsStrideAnchoredWorm(const CapturedItem& item) {
+    // Walking (37..39) and blowtorch (115..117) pin cmd.x to a stride anchor
+    // ([worm+0x1E4]) during each 0x10000 animation cycle and jump it forward
+    // by one stride when the sprite wraps back to frame 0, while cmd.y tracks
+    // the worm's continuous physics height. Interpolating cmd.x pulls frame 0
+    // back to the previous anchor for one tick and causes a walking flicker.
+    return IsWormSprite(item) && (item.idKey == 37 || item.idKey == 115);
+}
+
 void NormalizeSpriteKey(CapturedItem& item) {
     // These actors switch art during continuous movement. Group their matching
     // keys only. The native sprite, facing and animation frame are drawn as-is.
@@ -142,9 +156,10 @@ void NormalizeSpriteKey(CapturedItem& item) {
         } else if (item.idKey == 477) {
             item.idKey = 476; // homing animation change
         }
-    } else if ((item.depth & 0xFFFF0003u) == 0xB0000) {
-        if (item.idKey >= 18 && item.idKey <= 20) item.idKey = 18; // flying worm
-        if (item.idKey >= 37 && item.idKey <= 39) item.idKey = 37; // walking on slopes
+    } else if (IsWormSprite(item)) {
+        if (item.idKey >= 18 && item.idKey <= 20) item.idKey = 18;    // flying worm
+        if (item.idKey >= 37 && item.idKey <= 39) item.idKey = 37;    // walking on slopes
+        if (item.idKey >= 115 && item.idKey <= 117) item.idKey = 115; // blowtorch angles
     }
 }
 
@@ -367,7 +382,7 @@ inline void AssignMatch(const TickSnapshot& prev, TickSnapshot& curr, int ciIdx,
     CapturedItem& ci = curr.items[ciIdx];
     const CapturedItem& pi = prev.items[piIdx];
     ci.hasPrev = 1;
-    ci.prevX = pi.x;
+    ci.prevX = IsStrideAnchoredWorm(ci) ? ci.x : pi.x;
     ci.prevY = pi.y;
     ci.prevX2 = pi.x2;
     ci.prevY2 = pi.y2;

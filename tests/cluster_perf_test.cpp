@@ -482,14 +482,65 @@ void TestMotionMatching() {
     a.idAndFlags = 18;
     b.idAndFlags = 20;
     Require(matches(&a, &b), "flying worm variant changes");
+    Require(curr.items[0].prevX == a.x, "flying worm interpolates X");
     a.idAndFlags = 37;
     b.idAndFlags = 38;
     Require(matches(&a, &b), "worm walks onto a slope");
+    Require(curr.items[0].prevX == b.x, "walking worm must not interpolate stride-anchor X");
+    a.idAndFlags = 115;
+    b.idAndFlags = 116;
+    Require(matches(&a, &b), "worm blowtorches across angle sprites");
+    Require(curr.items[0].prevX == b.x, "blowtorch worm must not interpolate stride-anchor X");
     a.idAndFlags = b.idAndFlags = 6;
     a.depth = 0x16FFFF;
     b.depth = 0x16FFFE;
     Require(!matches(&a, &b), "crossing debris cannot swap tracks");
     std::puts("PASS: SmoothMotion water layers, animation cycles and sprite variants");
+}
+
+void TestStrideAnchoredWorm() {
+    using namespace W2Render;
+    GetConfig().smoothMotion = true;
+    constexpr int px = 65536;
+    int32_t cam[4] = { 0, 0, 0, px };
+
+    for (int baseSprite : { 37, 115 }) {
+        ResetMotionInterpolator();
+        SpriteCmd worm;
+        worm.depth = 0xB0004;
+        worm.x = 200 * px;
+        worm.y = 100 * px;
+        worm.idAndFlags = baseSprite;
+        worm.frameFp = 0xF5C0; // last tick before 0x10000 stride wrap
+        std::vector<void*> calls = { &worm };
+
+        auto render = [&](int tick, int elapsedUs) {
+            g_fakeGame.tickMs = 1000 + tick * 20;
+            g_testQpc.QuadPart = 1000000 + tick * 20000 + elapsedUs;
+            RenderInterpolatedWorldScene(&calls, nullptr, cam, calls.data(), 1,
+                                         reinterpret_cast<NativeSceneRenderFn>(CaptureRenderCallback));
+        };
+
+        render(0, 0);
+
+        // Next tick wraps frameFp past 0x10000, jumps walkAnchorX forward by 9 px,
+        // steps Y continuously by -2 px on a slope, and switches slope/angle variant.
+        worm.x = 209 * px;
+        worm.y = 98 * px;
+        worm.idAndFlags = baseSprite + 1;
+        worm.frameFp = 0x1051C;
+
+        render(1, 0); // alpha = 0.0
+        Require(g_observedX[0] == 209 * px && g_observedY[0] == 100 * px,
+                "stride wrap must keep frame 0 at new anchor X while interpolating Y");
+
+        render(1, 10000); // alpha = 0.5
+        Require(g_observedX[0] == 209 * px && g_observedY[0] == 99 * px,
+                "mid-tick render after stride wrap keeps anchor X fixed and Y halfway");
+        Require(worm.x == 209 * px && worm.y == 98 * px, "worm command restored verbatim");
+    }
+
+    std::puts("PASS: SmoothMotion stride-anchored walking and blowtorch animations");
 }
 
 void TestSceneChanges() {
@@ -676,6 +727,7 @@ int main() {
     TestCameraConfinement();
     TestProjectileTrail();
     TestMotionMatching();
+    TestStrideAnchoredWorm();
     TestSceneChanges();
     TestRopeMotion();
     TestMotionInterpCorrectnessAndPerf();
